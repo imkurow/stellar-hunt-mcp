@@ -29,7 +29,7 @@ def test_redact_secret_keys_and_connector_configuration():
 
 
 def test_redact_free_text():
-    s = redact("curl -H 'Authorization: Bearer abc.def.ghi' password=hunter2 token: xyz")
+    s = redact("curl -H 'Authorization: Bearer abc.def.ghi' password=hunter2 token: xyz")  # gitleaks:allow
     assert "abc.def.ghi" not in s
     assert "hunter2" not in s
     assert "xyz" not in s
