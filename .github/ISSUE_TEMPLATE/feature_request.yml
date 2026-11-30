@@ -1,0 +1,14 @@
+name: Feature request
+description: Suggest a new tool or improvement
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: "This issue is public. Do not include customer data, internal hostnames or credentials."
+  - type: textarea
+    id: need
+    attributes:
+      label: SOC use case
+      description: What analysts need to do (L1/L2/L3/hunt) and why the current tools are not enough.
+    validations:
+      required: true

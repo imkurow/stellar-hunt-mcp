@@ -1,0 +1,93 @@
+# Concept -> Stellar Cyber field mapping. Override per customer/version with
+# ~/.config/stellar-hunt/<profile>.fields.yaml (deep-merged over this file).
+# Field names verified against public Stellar scripts and docs (7.0.x); describe_fields
+# shows the real fields on your instance.
+
+time_field: timestamp        # epoch millis
+tenant_field: tenantid
+
+# Real indices are stellar-index-v1-<family>-<org>-*; the aella-<family>-* aliases resolve to them
+# (verified on 7.0.xs). Families: ser (alerts), adr (network flows), wineventlog, syslog, audit
+# (cloud/SaaS audit), ade (anomaly detection), interim, assets, users, signals, maltrace.
+indices:
+  alerts: "aella-ser-*"
+  traffic: "aella-adr-*"
+  windows: "aella-wineventlog-*"
+  syslog: "aella-syslog-*"
+  audit: "aella-audit-*"
+  anomalies: "aella-ade-*"
+  assets: "aella-assets-*"
+  users: "aella-users-*"
+  all: "aella-*"
+
+alert_fields:
+  name: xdr_event.name
+  tactic: xdr_event.tactic.id
+  technique: xdr_event.technique.id
+  severity: event_score
+  fidelity: fidelity
+  status: event_status
+  source: msg_origin.source
+  uuid: stellar_uuid
+  raw: [parser_raw_msg, raw_msg, msg]
+
+entity_fields:
+  ip: [srcip, dstip, hostip, host.ip]
+  user: [srcip_username, dstip_username, hostip_username, username, user.name, event_data.TargetUserName]
+  host: [srcip_host, dstip_host, hostip_host, computer_name, host.name, agent.computer_name, hostname]
+  domain: [domain_list, dns.query, metadata.request.host, url_host, domain]
+  hash: [file_hash, process_hash, sha256, md5, sha1, hash]
+
+# Preset searches used by search_* tools: index + base Lucene filter.
+presets:
+  traffic: {index: "aella-adr-*", query: ""}
+  dns: {index: "aella-adr-*,aella-syslog-*", query: "appid_name:dns OR _exists_:dns.query"}
+  http: {index: "aella-adr-*,aella-syslog-*", query: "appid_name:(http OR https OR ssl) OR _exists_:url"}
+  auth: {index: "aella-wineventlog-*,aella-*", query: "event_id:(4624 OR 4625 OR 4634 OR 4648 OR 4740 OR 4768 OR 4771 OR 4776)"}
+  process: {index: "aella-wineventlog-*,aella-*", query: "event_id:(4688 OR 1) OR _exists_:process_name"}
+  file: {index: "aella-*", query: "_exists_:file_name OR _exists_:file_path"}
+  email: {index: "aella-*", query: "msg_class:*email* OR _exists_:sender"}
+  cloud_audit: {index: "aella-audit-*,aella-*", query: "msg_origin.source:(*cloudtrail* OR *azure* OR *office365* OR *o365* OR *gcp*)"}
+
+# Fields that always hold PII. Value = token category.
+pii_fields:
+  srcip_username: USER
+  dstip_username: USER
+  username: USER
+  user.name: USER
+  user_name: USER
+  account_name: USER
+  target_user_name: USER
+  subject_user_name: USER
+  srcip_host: HOST
+  dstip_host: HOST
+  computer_name: HOST
+  host_name: HOST
+  hostname: HOST
+  workstation_name: HOST
+  srcip: IP
+  dstip: IP
+  host_ip: IP
+  hostip: IP
+  hostip_username: USER
+  hostip_host: HOST
+  agent.computer_name: HOST
+  agent.name: HOST
+  host.name: HOST
+  host.ip: IP
+  event_data.TargetUserName: USER
+  event_data.SubjectUserName: USER
+  event_data.Workstation: HOST
+  event_data.WorkstationName: HOST
+  office365.UserId: USER
+  office365.ClientIP: IP
+  office365.ActorIpAddress: IP
+  src_ip: IP
+  dst_ip: IP
+  email: EMAIL
+  sender: EMAIL
+  recipient: EMAIL
+  contact_email: EMAIL
+  srcmac: MAC
+  dstmac: MAC
+  contact: USER

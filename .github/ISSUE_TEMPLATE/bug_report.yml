@@ -1,0 +1,38 @@
+name: Bug report
+description: Something does not work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## ⚠️ This issue is PUBLIC
+        **Do not paste** API keys, tokens, `.env` profiles, `pii.db`, audit logs, raw logs,
+        tool output with real hostnames/usernames/IPs, case names, tenant names or IDs.
+        Replace every real value with a placeholder such as `HOST_A`, `10.0.0.X`, `tenant-1`.
+        Issues containing customer data or credentials will be deleted.
+  - type: checkboxes
+    id: sanitized
+    attributes:
+      label: Confirmation
+      options:
+        - label: I removed all credentials and real customer data from this report.
+          required: true
+  - type: input
+    id: version
+    attributes:
+      label: stellar-hunt version and Stellar Cyber version
+      placeholder: "stellar-hunt 0.1.0, Stellar Cyber 7.0.x"
+    validations:
+      required: true
+  - type: input
+    id: tool
+    attributes:
+      label: Tool name
+      placeholder: "search_logs"
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened and what you expected
+      description: Use placeholders only. Error messages are fine once real values are replaced.
+    validations:
+      required: true

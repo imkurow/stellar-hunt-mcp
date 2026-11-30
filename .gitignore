@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+# credentials and local state never go in the repo
+.env
+*.env
+!.env.example
+*.pii.db
+logs/
+audit-*.jsonl

@@ -1,0 +1,12 @@
+# Extend the default rules; allow only specific fake values used in unit tests.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "fake fixtures in unit tests"
+paths = []
+regexes = [
+  '''aella-[a-z]+-1700000000000-\d+''',
+  '''aella-wineventlog-2026-05-13-\d+''',
+  '''Bearer abc\.def\.ghi''',
+]
