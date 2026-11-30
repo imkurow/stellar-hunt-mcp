@@ -5,6 +5,7 @@
 - Per-user scoped API key auth (JWT exchange, refresh every 9 minutes).
 - Startup capability probe: toolsets the user's Stellar role cannot reach are not registered.
 - 50 tools: meta, triage, alerts, entity, logs, hunt, ops, report.
+- Built on fastmcp 4.2.6 (no known advisories at release time).
 - PII pseudonymization (strict/standard/off) with reversible tokens and a local mapping.
 - Secret redaction, including connector `configuration`.
 - Guardrails: time bounds (24h default, 90d max), size caps, ES timeout, script rejection, `aella-*` index allowlist, tenant lock.

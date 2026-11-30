@@ -18,8 +18,8 @@ def test_data_403_hides_data_toolsets(profile):
 def test_all_caps_registers_full_catalog(profile):
     app, _ = make_app(profile)
     assert len(app.registered) >= 45
-    tools = asyncio.run(app.mcp.get_tools())
-    assert set(tools) == set(app.registered)
+    tools = asyncio.run(app.mcp.list_tools())
+    assert {t.name for t in tools} == set(app.registered)
 
 
 def test_disabled_toolset_not_registered(profile):
