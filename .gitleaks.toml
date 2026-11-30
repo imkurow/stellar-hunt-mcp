@@ -2,11 +2,18 @@
 [extend]
 useDefault = true
 
+# Real Stellar tenant host names identify customers; only placeholders belong in the repo.
+[[rules]]
+id = "stellar-tenant-host"
+description = "Stellar Cyber tenant host name"
+regex = '''(?i)\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.stellarcyber\.cloud\b'''
+keywords = ["stellarcyber"]
+
 [allowlist]
 description = "fake fixtures in unit tests"
 paths = []
 regexes = [
   '''aella-[a-z]+-1700000000000-\d+''',
-  '''aella-wineventlog-2026-05-13-\d+''',
   '''Bearer abc\.def\.ghi''',
+  '''your-tenant\.stellarcyber\.cloud''',
 ]

@@ -6,7 +6,7 @@
 Claude Code ──stdio──> stellar-hunt --profile <name>
                          config.py      profile ~/.config/stellar-hunt/<name>.env (chmod 600 enforced)
                          auth.py        scoped API key -> short-lived access token, refreshed before expiry
-                         client.py      httpx, TLS verify on, retry (reads only), rate limit, clean errors
+                         client.py      httpx, TLS verify on, retry (reads; searches not after timeout), rate limit, 30 requests/call
                          capability.py  startup probe: which endpoints this key may call
                          app.py         tool wrapper (pipeline below), registration by toolset/capability
                          guards.py      time bounds, size caps, query/aggregation allowlist, tenant lock
@@ -33,7 +33,7 @@ Failures in any step come back as structured `{"error": ...}` objects, never as 
 
 ## Registration
 
-At startup the server probes a few read endpoints with the user's key. Toolsets whose endpoint returns 403/404 are not registered, and `health_check` lists them with the reason. Write tools (none in 0.1) are registered only in `update` mode.
+At startup the server probes a few read endpoints with the user's key. Toolsets whose endpoint returns 401/403/404 are not registered, and `health_check` lists them with the reason. Timeouts and 5xx during the probe keep the tools registered as `unverified`. Write tools (none in 0.1) are registered only in `update` mode.
 
 ## Privacy model
 

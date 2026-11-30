@@ -3,16 +3,16 @@
 ## Kredensial
 - Repo ini **tidak pernah** berisi kredensial. Profil (`~/.config/stellar-hunt/*.env`) ada di luar repo dan harus chmod 600. Server menolak jalan kalau permission-nya lebih longgar.
 - Gunakan scoped API key khusus untuk MCP, satu per orang. Jangan berbagi key.
-- Kalau key bocor, revoke segera di Stellar (**Profile → API Keys**). Akses MCP langsung terputus.
+- Kalau key bocor, revoke segera di Stellar (**Profile → API Keys**). Key yang di-revoke tidak bisa membuat JWT baru, tapi JWT yang sudah terbit tetap berlaku sampai kedaluwarsa (maksimal sekitar 10 menit). Untuk memutus seketika, hentikan juga proses MCP-nya.
 - JWT hanya disimpan di memori. Respons berisi `password`, `token`, `secret`, `Authorization`, private key, atau `configuration` connector diredaksi sebelum sampai ke Claude.
 
 ## Data pelanggan
 - Gunakan `STELLAR_PII=strict` untuk semua pelanggan production.
 - Pastikan pelanggan sudah menyetujui pemakaian LLM sebelum MCP ini dipakai di environment mereka, walaupun data sudah dimasking.
-- File `pii.db` berisi mapping token ke nilai asli. Perlakukan sebagai data sensitif dan jangan disalin keluar mesin analyst.
+- File `pii.db` berisi mapping token ke nilai asli. Perlakukan sebagai data sensitif dan jangan disalin keluar mesin analyst. Folder state dibuat chmod 700, file `pii.db` dan audit chmod 600.
 
 ## Prompt injection
-Isi log berasal dari sistem yang dipantau dan bisa dikendalikan penyerang. Server membungkusnya dalam `untrusted_log_content`, dan instruksi server meminta Claude memperlakukannya sebagai data saja. Tool write (fase berikutnya) selalu butuh mode `update` dan konfirmasi manusia.
+Isi log berasal dari sistem yang dipantau dan bisa dikendalikan penyerang. Server membungkusnya dalam `untrusted_log_content`, dan instruksi server meminta Claude memperlakukannya sebagai data saja. Versi ini belum punya tool write. Tool write nanti selalu butuh mode `update`; konfirmasi manusia per aksi **belum** diimplementasikan, jadi jangan aktifkan `update` sebelum fitur itu ada.
 
 ## Batasan masking
 Masking PII adalah usaha terbaik, bukan jaminan. Lihat bagian "PII masking" di README.

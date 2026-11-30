@@ -11,5 +11,7 @@ build/
 *.env
 !.env.example
 *.pii.db
+pii.db*
+*.fields.yaml
 logs/
 audit-*.jsonl

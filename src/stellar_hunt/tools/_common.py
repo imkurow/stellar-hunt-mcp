@@ -15,7 +15,11 @@ if TYPE_CHECKING:
 _LUCENE_SPECIAL = re.compile(r'([\\"])')
 _FAMILY_RE = re.compile(r"(-\d{4}[.-]\d{2}[.-]\d{2}.*|-\d{10,}.*|-\d{6,}.*)$")
 _STELLAR_INDEX_RE = re.compile(r"^stellar-index-v1-([a-z_]+)-")
-NUMERIC_HINT = re.compile(r"(score|fidelity|port|bytes|count|_time|timestamp|duration|_id$|severity)", re.I)
+# Fields known to be numeric/keyword already (no .keyword sub-field). Anchored to the end of the
+# name so "account" or "transport_name" are not mistaken for numbers.
+NUMERIC_HINT = re.compile(r"(?:^|[._])(?:event_score|score|fidelity|bytes|count|duration|severity|event_id|"
+                          r"timestamp|srcport|dstport|port)$|_time$|_ms$", re.I)
+PROBE_WINDOW_MS = 24 * 3_600_000
 
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -82,27 +86,39 @@ def detect_kind(value: str) -> str:
 
 
 def agg_field(app: App, index: str, field: str, start_ms: int, end_ms: int) -> str:
-    """Pick ``field`` or ``field.keyword`` for terms aggregations; cached per field."""
-    cache: dict[str, str] = app.__dict__.setdefault("_agg_field_cache", {})
-    if field in cache:
-        return cache[field]
+    """Pick ``field`` or ``field.keyword`` for terms aggregations.
+
+    One probe per (index, field): a terms agg on ``field.keyword`` over the last 24h of the window
+    (the whole window only if those 24h hold no such field). Buckets mean the keyword sub-field
+    exists; documents without buckets mean ``field`` itself is aggregatable. Only a definite
+    answer is cached, so a field with no data yet is probed again later."""
+    cache: dict[tuple[str, str], str] = app.__dict__.setdefault("_agg_field_cache", {})
+    key = (index, field)
+    if key in cache:
+        return cache[key]
     if NUMERIC_HINT.search(field) or field.endswith(".keyword"):
-        cache[field] = field
+        cache[key] = field
         return field
     from ..guards import build_search
-    for candidate in (f"{field}.keyword", field):
-        body = build_search(query=f"_exists_:{field}", start_ms=start_ms, end_ms=end_ms, size=0,
+    windows = [(max(start_ms, end_ms - PROBE_WINDOW_MS), end_ms)]
+    if end_ms - start_ms > PROBE_WINDOW_MS:
+        windows.append((start_ms, end_ms))
+    for s, e in windows:
+        body = build_search(query=f"_exists_:{field}", start_ms=s, end_ms=e, size=0,
                             time_field=app.fields.time_field, tenant_field=app.fields.tenant_field,
-                            tenant=app.tenant, aggs={"t": {"terms": {"field": candidate, "size": 1}}})
-        body["track_total_hits"] = True
+                            tenant=app.tenant, aggs={"t": {"terms": {"field": f"{field}.keyword", "size": 1}}})
+        body["track_total_hits"] = 1
         try:
             resp = app.search(index, body)
         except StellarError:
-            continue
-        if (resp.get("aggregations") or {}).get("t", {}).get("buckets"):
-            cache[field] = candidate
-            return candidate
-    cache[field] = field
+            return field
+        if ((resp.get("aggregations") or {}).get("t") or {}).get("buckets"):
+            cache[key] = f"{field}.keyword"
+            return cache[key]
+        hits = (resp.get("hits") or {}).get("total")
+        if (hits.get("value") if isinstance(hits, dict) else hits):
+            cache[key] = field
+            return field
     return field
 
 

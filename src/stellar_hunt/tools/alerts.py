@@ -90,7 +90,9 @@ def register(app: App) -> None:
                             tenant_field=f.tenant_field, tenant=app.tenant, sort_desc=False,
                             filters=[{"bool": {"must_not": [{"ids": {"values": [doc["_id"]]}}]}}])
         result = page(app.search(f.index("all"), body), n)
-        result["pivot"] = {k: sorted(v) for k, v in values.items()}
+        cats = {"ip": "IP", "user": "USER", "host": "HOST"}
+        result["pivot"] = {k: sorted(app.privacy.mask_as(x, cats[k]) if k in cats else x for x in v)
+                           for k, v in values.items()}
         result["alert_time"] = iso(ts)
         return result
 
@@ -113,8 +115,8 @@ def register(app: App) -> None:
 
     @app.tool("alerts")
     def noisy_rules(start: str | None = None, end: str | None = None, top: int = 20) -> dict[str, Any]:
-        """Alert rules generating the most alerts, with how many distinct hosts/IPs they hit and the
-        status breakdown — candidates for tuning. Default window 7 days."""
+        """Alert rules generating the most alerts, with how many distinct source IPs they hit and their
+        status breakdown (closed-as-false-positive share shows tuning candidates). Default window 7 days."""
         s, e = app.window(start or "7d", end)
         name = agg_field(app, alerts_index, f.alert("name"), s, e)
         status = agg_field(app, alerts_index, f.alert("status"), s, e)
@@ -125,4 +127,4 @@ def register(app: App) -> None:
         body = build_search(query=None, start_ms=s, end_ms=e, size=0, time_field=f.time_field,
                             tenant_field=f.tenant_field, tenant=app.tenant, aggs=aggs)
         return {"rules": buckets(app.search(alerts_index, body), "rules", name, {"status": status}),
-                "note": "false-positive ratio is shown only where alert status values exist"}
+                "note": "status breakdown is empty when analysts do not set alert status in Stellar"}

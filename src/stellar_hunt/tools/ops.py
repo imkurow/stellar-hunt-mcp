@@ -11,6 +11,7 @@ from ._common import agg_field, iso
 
 OFFLINE_WORDS = ("offline", "disconnect", "down", "inactive", "error", "unreachable")
 STALE_MS = 15 * 60_000
+ERROR_KEYS = {"error", "errors", "last_error", "error_message", "error_msg", "error_detail", "error_reason"}
 
 
 def sensor_offline_reason(s: dict[str, Any], now_ms: float) -> str | None:
@@ -23,15 +24,17 @@ def sensor_offline_reason(s: dict[str, Any], now_ms: float) -> str | None:
             return f"{key}=false"
     for key in ("last_stats_time", "last_seen", "last_heartbeat", "last_update", "last_active", "last_reported"):
         v = s.get(key)
-        if isinstance(v, int | float) and v > 1e12 and now_ms - v > STALE_MS:
-            return f"{key} {iso(v)}"
+        if isinstance(v, bool) or not isinstance(v, int | float) or v <= 1e9:
+            continue
+        ms = v if v > 1e12 else v * 1000          # epoch seconds or milliseconds
+        if now_ms - ms > STALE_MS:
+            return f"{key} {iso(ms)}"
     return None
 
 
 def _tenant_filter(app: App, rows: list[dict], tenant: str | None) -> list[dict]:
     """The API may ignore cust_id; enforce the tenant filter locally as well."""
-    want = app.tenant or tenant
-    return [r for r in rows if not want or r.get("cust_id") in (None, want)] if want else rows
+    return app.tenant_rows(rows, tenant)
 
 
 def fetch_sensors(app: App, tenant: str | None = None) -> list[dict]:
@@ -80,7 +83,7 @@ def register(app: App) -> None:
             reason = sensor_offline_reason(s, now)
             if reason or not offline_only:
                 # Sensor names are customer host names: keep them under a PII-mapped key.
-                rows.append({"hostname": s.get("hostname") or s.get("name") or s.get("sensor_id"),
+                rows.append({"hostname": s.get("hostname") or s.get("name"),
                              "sensor_id": s.get("sensor_id"),
                              "tenant": s.get("cust_name") or s.get("cust_id"), "offline": bool(reason),
                              "reason": reason, "version": s.get("version") or s.get("sw_version")})
@@ -102,7 +105,9 @@ def register(app: App) -> None:
             if c.get("active") is False:
                 issues.append("inactive")
             for k, v in c.items():
-                if "error" in k.lower() and v:
+                kl = k.lower()
+                is_error_key = kl in ERROR_KEYS or kl.endswith(("_error", "_error_message", "_error_msg"))
+                if is_error_key and isinstance(v, str | list | dict) and v:
                     issues.append(f"{k}={str(v)[:200]}")
                 bad_state = isinstance(v, str) and any(w in v.lower() for w in OFFLINE_WORDS)
                 if k.lower() in ("status", "state") and bad_state:

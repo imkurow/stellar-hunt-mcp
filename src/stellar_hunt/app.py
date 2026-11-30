@@ -15,9 +15,10 @@ from typing import Any
 
 from fastmcp import FastMCP
 
+from . import __version__
 from .audit import AuditLog
 from .capability import Cap, probe
-from .client import StellarClient, StellarError
+from .client import StellarClient, StellarError, request_budget
 from .config import Profile
 from .fields import Fields, load_fields
 from .guards import GuardError, clamp_size, time_range
@@ -30,6 +31,7 @@ TOOLSET_REQUIRES: dict[str, str | None] = {
 }
 
 _DEFAULT = object()
+TENANT_KEYS = ("cust_id", "tenantid", "tenant_id")
 
 INSTRUCTIONS = """Stellar Cyber tools for SOC triage, investigation and threat hunting.
 - Values like USER_1a2b3c4d, HOST_..., IP_..., EMAIL_... are privacy tokens for real values. Use them
@@ -52,7 +54,7 @@ class App:
         self.audit = audit or AuditLog(profile.state_dir)
         self.mode = mode or ModeGuard(profile)
         self.caps = caps if caps is not None else probe(self.client, self.fields.time_field)
-        self.mcp = FastMCP("stellar-hunt", instructions=INSTRUCTIONS)
+        self.mcp = FastMCP("stellar-hunt", instructions=INSTRUCTIONS, version=__version__)
         self.registered: list[str] = []
         self.handlers: dict[str, Callable] = {}
         self.skipped: dict[str, str] = {}
@@ -88,12 +90,14 @@ class App:
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             started = time.monotonic()
             status, count, out = "ok", None, None
+            restored: dict[str, str] = {}
             try:
                 if write:
                     self.mode.require_update()
-                real_kwargs = {k: self._unmask(v, lucene=(k == "query")) for k, v in kwargs.items()}
-                real_args = [self._unmask(a) for a in args]
-                out = fn(*real_args, **real_kwargs)
+                real_kwargs = {k: self._unmask(v, restored, lucene=(k == "query")) for k, v in kwargs.items()}
+                real_args = [self._unmask(a, restored) for a in args]
+                with request_budget():
+                    out = fn(*real_args, **real_kwargs)
             except StellarError as exc:
                 status, out = "error", exc.to_dict()
             except GuardError as exc:
@@ -106,7 +110,7 @@ class App:
             # Every output, errors included, is redacted and masked: Stellar error messages can quote
             # the query back, and restored token values must never be echoed in clear text.
             try:
-                out = _truncate(self.privacy.mask(redact(out)))
+                out = _truncate(self.privacy.remask(self.privacy.mask(redact(out)), restored))
             except Exception as exc:  # noqa: BLE001 - fail closed: never return unmasked data
                 status, out = "error", {"error": "privacy", "message": f"masking failed: {type(exc).__name__}"}
             count = _count(out) if status == "ok" else None
@@ -117,16 +121,18 @@ class App:
             return out
         return wrapper
 
-    def _unmask(self, value: Any, lucene: bool = False, parent: str | None = None) -> Any:
+    def _unmask(self, value: Any, restored: dict[str, str], lucene: bool = False,
+                parent: str | None = None) -> Any:
         """Translate privacy tokens back to real values. In Lucene strings (``query`` args and
-        ``query_string.query`` inside DSL bodies) restored values are emitted as escaped phrases."""
+        ``query_string.query`` inside DSL bodies) restored values are escaped for their position."""
         if isinstance(value, str):
-            return self.privacy.unmask(value, quote=_lucene_quote if lucene else None)
+            return self.privacy.unmask(value, quote=_lucene_quote if lucene else None, restored=restored)
         if isinstance(value, list):
-            return [self._unmask(v, lucene, parent) for v in value]
+            return [self._unmask(v, restored, lucene, parent) for v in value]
         if isinstance(value, dict):
             in_qs = parent in ("query_string", "simple_query_string")
-            return {k: self._unmask(v, lucene=(in_qs and k == "query"), parent=k) for k, v in value.items()}
+            return {k: self._unmask(v, restored, lucene=(in_qs and k == "query"), parent=k)
+                    for k, v in value.items()}
         return value
 
     # ---- helpers for tools --------------------------------------------------
@@ -139,6 +145,21 @@ class App:
     @property
     def tenant(self) -> str | None:
         return self.profile.tenant_lock
+
+    def in_tenant(self, row: Any, wanted: str | None = None) -> bool:
+        """Local tenant check for REST rows (the API may ignore tenant parameters). With a tenant
+        lock this fails closed: a row without a tenant id is dropped."""
+        if not isinstance(row, dict):
+            return False
+        ids = {str(row[k]) for k in TENANT_KEYS if row.get(k) not in (None, "")}
+        if self.tenant:
+            return self.tenant in ids
+        if wanted:
+            return not ids or wanted in ids
+        return True
+
+    def tenant_rows(self, rows: Any, wanted: str | None = None) -> list[dict]:
+        return [r for r in (rows or []) if self.in_tenant(r, wanted)]
 
     def search(self, index: str, body: dict[str, Any]) -> dict[str, Any]:
         return self.client.search(index, body) or {}
@@ -175,15 +196,21 @@ def total_of(resp: dict[str, Any]) -> int:
 
 
 def page(resp: dict[str, Any], size: int, *, time_field: str = "timestamp") -> dict[str, Any]:
-    """Standard result envelope for search tools."""
+    """Standard result envelope for search tools.
+
+    ``next_cursor`` is the last hit's sort values (time, then ``_doc``). ``_doc`` is a per-shard
+    tiebreaker, so events sharing one millisecond across shards can rarely repeat or be skipped
+    between pages; narrow the time range when exact completeness matters."""
     docs = hits_of(resp)
     raw_hits = (resp.get("hits") or {}).get("hits") or []
     total = total_of(resp)
-    out: dict[str, Any] = {"total": total, "returned": len(docs), "truncated": total > len(docs),
+    full_page = size > 0 and len(docs) == size
+    out: dict[str, Any] = {"total": total, "returned": len(docs), "truncated": full_page and total > len(docs),
                            "untrusted_log_content": docs}
-    if ((resp.get("hits") or {}).get("total") or {}).get("relation") == "gte":
+    t = (resp.get("hits") or {}).get("total")
+    if isinstance(t, dict) and t.get("relation") == "gte":
         out["total_is_lower_bound"] = True
-    if raw_hits and len(docs) == size and raw_hits[-1].get("sort"):
+    if raw_hits and full_page and raw_hits[-1].get("sort"):
         out["next_cursor"] = raw_hits[-1]["sort"]
     if resp.get("timed_out"):
         out["warning"] = "Stellar query timed out; results are partial. Narrow the time range."
@@ -209,7 +236,8 @@ def buckets(resp: dict[str, Any], name: str, field: str | None = None,
 
 def _agg_value(v: dict, field: str | None = None) -> Any:
     if "value" in v:
-        return v.get("value_as_string", v["value"])
+        # Raw value (epoch ms for min/max on time fields): callers compare and format it themselves.
+        return v["value"]
     if "buckets" in v:
         label = field.removesuffix(".keyword") if field else "value"
         return [{label: b.get("key_as_string", b.get("key")), "count": b.get("doc_count")} for b in v["buckets"]]

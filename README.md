@@ -33,6 +33,18 @@ $EDITOR ~/.config/stellar-hunt/acme.env   # isi STELLAR_HOST, STELLAR_API_KEY, S
 ```
 Server menolak jalan kalau file profil bisa dibaca user lain. `STELLAR_PII_SALT` dibuat otomatis saat pertama kali jalan.
 
+Lokasi file mengikuti XDG: profil di `$XDG_CONFIG_HOME/stellar-hunt/` (default `~/.config/stellar-hunt/`, bisa diganti dengan `--config-dir`), state (`pii.db`, audit) di `$XDG_STATE_HOME/stellar-hunt/<profil>/` (default `~/.local/state/...`, folder chmod 700).
+
+| Variabel | Default | Arti |
+|---|---|---|
+| `STELLAR_MAX_DAYS` | 90 (1-365) | Rentang waktu terpanjang satu query |
+| `STELLAR_DEFAULT_HOURS` | 24 | Window kalau tool dipanggil tanpa `start` |
+| `STELLAR_DEFAULT_SIZE` | 50 | Jumlah dokumen per call kalau `size` tidak diisi |
+| `STELLAR_MAX_SIZE` | 1000 (1-10000) | Batas keras dokumen per call |
+| `STELLAR_RATE_PER_SEC` | 5 (0.1-50) | Request API per detik dari server ini |
+
+Nilai di luar rentang membuat server berhenti saat startup dengan pesan jelas.
+
 ### 3. Cek koneksi
 ```bash
 uv run stellar-hunt --profile acme --check
@@ -58,13 +70,15 @@ Untuk pelanggan lain, ulangi langkah 2 dan 4 dengan nama profil berbeda (`stella
 | ops | `list_sensors`, `sensor_status`, `list_connectors`, `connector_health`, `silent_sources`, `ingestion_volume` |
 | report | `shift_handover` |
 
-Saat startup, server mengetes endpoint Stellar dengan key-mu. Toolset yang kena 403 tidak didaftarkan, dan `health_check` menjelaskan alasannya. Untuk membatasi toolset, isi `STELLAR_TOOLSETS=meta,triage,alerts` di profil.
+Saat startup, server mengetes endpoint Stellar dengan key-mu. Toolset yang kena 401/403/404 tidak didaftarkan, dan `health_check` menjelaskan alasannya. Kalau Stellar sedang timeout atau error 5xx saat startup, tool tetap didaftarkan dengan status `unverified`, jadi gangguan sesaat tidak menyembunyikan tool. Untuk membatasi toolset, isi `STELLAR_TOOLSETS=meta,triage,alerts` di profil.
+
+Batas per tool call: maksimal 30 request API (termasuk retry), search yang timeout tidak diulang (supaya tidak menumpuk beban di cluster), `ioc_sweep` maksimal 1000 IOC. Agregasi di `raw_query` dibatasi: tipe dan parameter dari allowlist, maksimal 3 level, maksimal 10.000 bucket per cabang.
 
 Contoh prompt:
 - "Tampilkan case critical/high yang masih open dan belum di-assign"
-- "Triage case 1300: ringkas alert, pivot semua IP dan user, beri verdict"
+- "Triage case 42: ringkas alert, pivot semua IP dan user, beri verdict"
 - "Investigasi IP_8c1f0e2a4b3d9f71 7 hari terakhir"
-- "Sweep IOC ini 30 hari: 203.0.113.7, evil.example.com, d41d8cd98f00b204e9800998ecf8427e"
+- "Sweep IOC ini 30 hari: 203.0.113.7, hxxps://evil[.]example[.]com/x, 198.51.100.0/24, d41d8cd98f00b204e9800998ecf8427e"
 - "Cari proses yang jarang muncul di aella-wineventlog-* seminggu terakhir"
 - "Buat laporan shift handover 12 jam terakhir"
 
@@ -86,13 +100,16 @@ Di mode `readonly`, tool write tidak didaftarkan sama sekali. Tool `get_mode` me
 | `STELLAR_PII` | Perilaku |
 |---|---|
 | `strict` (default, wajib untuk production) | Field identitas (user, host, IP privat, email, MAC) dimasking, ditambah pemindaian teks bebas: email, IP privat, MAC, NIK, nomor kartu (Luhn), nomor HP, `DOMAIN\user`, `user=...` |
-| `standard` | Sama, tanpa nomor HP dan pola user di teks bebas |
+| `standard` | Sama, tanpa nomor HP dan pola user/host di teks bebas (`DOMAIN\user`, `user=...`, `Account Name:`, **`Workstation Name:`** di raw log Windows). Nilai yang sudah pernah terlihat di field terstruktur tetap dimasking di teks bebas. |
 | `off` | Tanpa masking. Hanya untuk lab. |
 
 - Token berbentuk `KATEGORI_16hex` (64-bit, tabrakan dideteksi) dan konsisten per pelanggan (HMAC dengan salt per profil).
 - Saat Claude memakai token di tool berikutnya, server menerjemahkannya kembali ke nilai asli sebelum query ke Stellar.
 - Mapping token disimpan lokal di `~/.local/state/stellar-hunt/<profil>/pii.db` (chmod 600, retensi 30 hari). Tidak pernah dikirim ke mana pun.
-- IP publik, domain, hash, nama proses, dan MITRE ID tidak dimasking karena dibutuhkan untuk analisis ancaman.
+- IP publik, domain, hash, nama proses, dan MITRE ID tidak dimasking karena dibutuhkan untuk analisis ancaman. IP privat = RFC1918, CGNAT (100.64/10), link-local, dan IPv6 ULA/link-local; range dokumentasi (TEST-NET) dianggap publik.
+- Nama host eksternal di `srcip_host`/`dstip_host` (FQDN yang pasangan IP-nya publik, misalnya domain C2) tetap terlihat sebagai IOC. Nama host internal (IP privat, atau suffix `.local`, `.corp`, `.lan`, dst.) tetap dimasking.
+- Token yang tidak dikenal atau sudah kedaluwarsa (lebih dari 30 hari tidak dipakai) ditolak dengan error `guardrail`. Jalankan ulang query yang menghasilkannya.
+- Varian huruf besar/kecil (`BUDI` dan `budi`) memakai token yang sama. Di query Lucene, token diterjemahkan menjadi semua varian yang pernah terlihat (`("BUDI" OR "budi")`).
 - Daftar field PII bisa ditambah lewat `~/.config/stellar-hunt/<profil>.fields.yaml`.
 
 > **Batasan.** Masking adalah usaha terbaik, **bukan jaminan**. Mekanismenya berbasis daftar field dan pola teks, sehingga bisa ada yang lolos, misalnya nama orang di teks bebas, field custom dari connector yang belum dipetakan, atau format log yang tidak biasa. Jangan menganggap masking ini sebagai kontrol kepatuhan (UU PDP, GDPR, kontrak pelanggan). Untuk data sensitif, pastikan pelanggan sudah menyetujui pemakaian LLM, gunakan `strict`, petakan field tambahan di `fields.yaml`, dan periksa output secara berkala.
@@ -105,12 +122,20 @@ Nama field Stellar ada di `src/stellar_hunt/fields.yaml`. Untuk menyesuaikan per
 indices:
   alerts: "aella-ser-*"
 presets:
-  dns: {index: "aella-dns-*", query: ""}
+  dns: {index: "aella-dns-*", query: "", fields: [dns.query, dns.rcode]}
 pii_fields:
   custom_user_field: USER
 ```
 
 Pakai `describe_fields` untuk melihat field yang benar-benar ada di instance.
+
+## Tenant lock
+
+`STELLAR_TENANT_LOCK=<cust_id>` memaksa semua query data lake memakai filter tenant itu, dan semua hasil REST (case, tenant, tenant group, sensor, connector, saved query) difilter ulang secara lokal. Filternya fail-closed: baris tanpa `cust_id`/`tenantid` dibuang. Tenant group hanya menampilkan nama/id grup yang berisi tenant tersebut.
+
+## Pagination
+
+Tool search mengembalikan `next_cursor` (nilai sort hit terakhir: timestamp, lalu `_doc`). `_doc` hanya unik per shard, jadi event dengan milidetik yang sama di shard berbeda kadang bisa terulang atau terlewat antar halaman. Kalau kelengkapan mutlak penting, persempit rentang waktu.
 
 ## Audit
 

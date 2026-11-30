@@ -1,6 +1,6 @@
 [project]
 name = "stellar-hunt"
-version = "0.1.0"
+version = "0.2.0"
 description = "Unofficial MCP server for Stellar Cyber: triage, investigation, threat hunting and SOC ops with per-user scoped API keys"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -19,7 +19,7 @@ stellar-hunt = "stellar_hunt.server:main"
 dev = ["pytest>=8", "respx>=0.21", "ruff>=0.6"]
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]

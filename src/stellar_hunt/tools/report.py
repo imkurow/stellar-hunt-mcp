@@ -22,15 +22,16 @@ def register(app: App) -> None:
     @app.tool("report")
     def shift_handover(hours: int = 12) -> dict[str, Any]:
         """Shift handover report (Markdown): new and closed cases, open high/critical, SLA at risk,
-        offline sensors, silent log sources and top alerts for the last N hours. Numbers come from
-        aggregations, not from truncated lists."""
+        offline sensors, silent log sources and top alerts for the last N hours. Case figures come
+        from the latest 500 cases (noted when the cap is hit); alert figures come from aggregations."""
         hours = max(1, min(int(hours), 72))
         now_ms = time.time() * 1000
         since = now_ms - hours * 3_600_000
         cases = fetch_cases(app)
         new = [c for c in cases if (c.get("created_at") or 0) >= since]
+        # closed_at when Stellar provides it, otherwise the last modification of a closed case.
         closed = [c for c in cases if str(c.get("status", "")).lower() in CLOSED
-                  and (c.get("modified_at") or 0) >= since]
+                  and (c.get("closed_at") or c.get("modified_at") or 0) >= since]
         open_hi = [c for c in cases if str(c.get("status", "")).lower() not in CLOSED
                    and str(c.get("severity", "")).lower() in ("critical", "high")]
         sla = []
@@ -59,10 +60,16 @@ def register(app: App) -> None:
             notes.append("case figures come from the latest 500 cases")
 
         if app.capability_ok("sensors"):
-            off = [(s, r) for s in fetch_sensors(app) if (r := sensor_offline_reason(s, now_ms))]
-            parts.append(_section("Offline sensors", [
-                f"- {app.privacy.mask_value(s.get('hostname') or s.get('sensor_id') or '?', 'hostname')}: {r}"
-                for s, r in off]))
+            try:
+                off = [(s, r) for s in fetch_sensors(app) if (r := sensor_offline_reason(s, now_ms))]
+
+                def label(s: dict) -> str:
+                    # Host names are PII; the sensor id is an opaque identifier and stays as is.
+                    name = s.get("hostname") or s.get("name")
+                    return app.privacy.mask_as(name, "HOST") if name else f"sensor {s.get('sensor_id') or '?'}"
+                parts.append(_section("Offline sensors", [f"- {label(s)}: {r}" for s, r in off]))
+            except StellarError as exc:
+                notes.append(f"sensor section skipped: {exc.message}")
         if app.capability_ok("data"):
             try:
                 sil = silent(app, min(hours, 24), 7)

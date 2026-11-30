@@ -28,14 +28,14 @@ class FakeClient:
         self.get_routes: dict[str, Any] = {}
         self.search_handler = lambda index, body: {"hits": {"total": {"value": 0}, "hits": []}}
 
-    def get(self, path: str, params: dict | None = None) -> Any:
+    def get(self, path: str, params: dict | None = None, **_: Any) -> Any:
         self.gets.append((path, params))
         if path not in self.get_routes:
             raise StellarError(404, path, "not mocked")
         r = self.get_routes[path]
         return r(params) if callable(r) else r
 
-    def search(self, index: str, body: dict) -> dict:
+    def search(self, index: str, body: dict, **_: Any) -> dict:
         self.searches.append((index, body))
         return self.search_handler(index, body)
 

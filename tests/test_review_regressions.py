@@ -127,8 +127,10 @@ def test_dangerous_aggs_rejected(aggs):
 
 
 def test_top_hits_capped():
-    out = cap_aggs({"t": {"top_hits": {"size": 10000, "from": 5}}}, 86_400_000)
+    out = cap_aggs({"t": {"top_hits": {"size": 10000}}}, 86_400_000)
     assert out["t"]["top_hits"] == {"size": 20}
+    with pytest.raises(GuardError):
+        cap_aggs({"t": {"top_hits": {"size": 5, "from": 5}}}, 86_400_000)
 
 
 def test_raw_query_from_rejected(profile):

@@ -38,16 +38,46 @@ entity_fields:
   domain: [domain_list, dns.query, metadata.request.host, url_host, domain]
   hash: [file_hash, process_hash, sha256, md5, sha1, hash]
 
-# Preset searches used by search_* tools: index + base Lucene filter.
+# Preset searches used by search_* tools: index + base Lucene filter + fields returned on top of
+# the common set (callers can still pass fields=[...] or fields=["*"]).
 presets:
-  traffic: {index: "aella-adr-*", query: ""}
-  dns: {index: "aella-adr-*,aella-syslog-*", query: "appid_name:dns OR _exists_:dns.query"}
-  http: {index: "aella-adr-*,aella-syslog-*", query: "appid_name:(http OR https OR ssl) OR _exists_:url"}
-  auth: {index: "aella-wineventlog-*,aella-*", query: "event_id:(4624 OR 4625 OR 4634 OR 4648 OR 4740 OR 4768 OR 4771 OR 4776)"}
-  process: {index: "aella-wineventlog-*,aella-*", query: "event_id:(4688 OR 1) OR _exists_:process_name"}
-  file: {index: "aella-*", query: "_exists_:file_name OR _exists_:file_path"}
-  email: {index: "aella-*", query: "msg_class:*email* OR _exists_:sender"}
-  cloud_audit: {index: "aella-audit-*,aella-*", query: "msg_origin.source:(*cloudtrail* OR *azure* OR *office365* OR *o365* OR *gcp*)"}
+  traffic:
+    index: "aella-adr-*"
+    query: ""
+    fields: [inbytes_total, outbytes_total, duration, srcip_geo.countryName, dstip_geo.countryName]
+  dns:
+    index: "aella-adr-*,aella-syslog-*"
+    query: "appid_name:dns OR _exists_:dns.query"
+    fields: [dns.query, dns.rcode, dns.qtype, dns.answers]
+  http:
+    index: "aella-adr-*,aella-syslog-*"
+    query: "appid_name:(http OR https OR ssl) OR _exists_:url"
+    fields: [url, metadata.request.host, http.method, http.status, http.user_agent, ssl.server_name]
+  auth:
+    index: "aella-wineventlog-*,aella-*"
+    query: "event_id:(4624 OR 4625 OR 4634 OR 4648 OR 4740 OR 4768 OR 4771 OR 4776)"
+    fields: [event_data.TargetUserName, event_data.TargetDomainName, event_data.SubjectUserName,
+             event_data.LogonType, event_data.IpAddress, event_data.WorkstationName, event_data.Status,
+             event_data.SubStatus, event_data.FailureReason, event_data.AuthenticationPackageName]
+  process:
+    index: "aella-wineventlog-*,aella-*"
+    query: "event_id:(4688 OR 1) OR _exists_:process_name"
+    fields: [event_data.NewProcessName, event_data.CommandLine, event_data.ParentProcessName, event_data.Image,
+             event_data.ParentImage, event_data.ParentCommandLine, event_data.SubjectUserName, event_data.User,
+             event_data.Hashes]
+  file:
+    index: "aella-*"
+    query: "_exists_:file_name OR _exists_:file_path"
+    fields: [file_hash, file_size, file_type, event_data.TargetFilename]
+  email:
+    index: "aella-*"
+    query: "msg_class:*email* OR _exists_:sender"
+    fields: [sender, recipient, subject, email.from, email.to, email.subject, email.attachments, verdict]
+  cloud_audit:
+    index: "aella-audit-*,aella-*"
+    query: "msg_origin.source:(*cloudtrail* OR *azure* OR *office365* OR *o365* OR *gcp*)"
+    fields: [office365.Operation, office365.UserId, office365.ClientIP, office365.ResultStatus,
+             office365.Workload, aws.eventName, aws.sourceIPAddress, aws.userIdentity.arn, event_name]
 
 # Fields that always hold PII. Value = token category.
 pii_fields:
@@ -72,13 +102,18 @@ pii_fields:
   hostip_username: USER
   hostip_host: HOST
   agent.computer_name: HOST
-  agent.name: HOST
   host.name: HOST
   host.ip: IP
   event_data.TargetUserName: USER
   event_data.SubjectUserName: USER
   event_data.Workstation: HOST
   event_data.WorkstationName: HOST
+  event_data.IpAddress: IP
+  event_data.User: USER
+  event_data.TargetDomainName: HOST
+  email.from: EMAIL
+  email.to: EMAIL
+  aws.userIdentity.arn: USER
   office365.UserId: USER
   office365.ClientIP: IP
   office365.ActorIpAddress: IP

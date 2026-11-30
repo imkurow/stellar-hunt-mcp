@@ -4,13 +4,25 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..app import App, buckets, hits_of, total_of
+from ..app import App, buckets, hits_of, page, total_of
 from ..guards import build_search
 from ..privacy import _is_private_ip
 from ._common import agg_field, any_field, detect_kind, family, iso
 
 RELATED = {"ip": ("host", "user"), "host": ("ip", "user"), "user": ("ip", "host"),
            "domain": ("ip", "host"), "hash": ("host", "user")}
+RELATED_FIELDS = 2
+
+
+def _related(resp: dict, rel_fields: dict[str, tuple[str, str]]) -> dict[str, list]:
+    """Merge per-field related buckets by kind; each row keeps its field name as the key so
+    PII masking still knows the category."""
+    out: dict[str, list] = {}
+    for name, (rk, fld) in rel_fields.items():
+        out.setdefault(rk, []).extend(buckets(resp, name, fld))
+    for rows in out.values():
+        rows.sort(key=lambda r: -(r.get("count") or 0))
+    return out
 
 
 def entity_fields(app: App, kind: str) -> list[str]:
@@ -32,10 +44,13 @@ def investigate(app: App, kind: str, value: str, start: str | None, end: str | N
         "families": {"terms": {"field": "_index", "size": 100}},
         "first": {"min": {"field": tf}}, "last": {"max": {"field": tf}},
     }
-    rel_fields: dict[str, str] = {}
+    rel_fields: dict[str, tuple[str, str]] = {}   # agg name -> (related kind, field)
     for rk in RELATED.get(kind, ("ip", "host", "user")):
-        rel_fields[f"related_{rk}"] = agg_field(app, all_index, f.entity(rk)[0], s, e)
-        rel_aggs[f"related_{rk}"] = {"terms": {"field": rel_fields[f"related_{rk}"], "size": 10}}
+        # Source and destination side (srcip/dstip, srcip_host/dstip_host, ...): first two fields.
+        for n, fld in enumerate(f.entity(rk)[:RELATED_FIELDS]):
+            name = f"related_{rk}_{n}"
+            rel_fields[name] = (rk, agg_field(app, all_index, fld, s, e))
+            rel_aggs[name] = {"terms": {"field": rel_fields[name][1], "size": 10}}
     body = build_search(query=q, start_ms=s, end_ms=e, size=10, time_field=tf, tenant_field=f.tenant_field,
                         tenant=app.tenant, aggs=rel_aggs)
     body["track_total_hits"] = True  # the aggregations scan every match anyway
@@ -64,7 +79,7 @@ def investigate(app: App, kind: str, value: str, start: str | None, end: str | N
         "alerts": {"total": total_of(a_resp),
                    "max_score": ((a_resp.get("aggregations") or {}).get("max_score") or {}).get("value"),
                    "top_names": buckets(a_resp, "names", name_f), "tactics": buckets(a_resp, "tactics", tactic_f)},
-        "related": {k.removeprefix("related_"): buckets(resp, k, v) for k, v in rel_fields.items()},
+        "related": _related(resp, rel_fields),
         "recent_events": {"untrusted_log_content": hits_of(resp)},
     }
     if kind == "ip":
@@ -92,8 +107,9 @@ def register(app: App) -> None:
 
     @app.tool("entity")
     def entity_timeline(value: str, start: str | None = None, end: str | None = None,
-                        size: int | None = None) -> dict[str, Any]:
-        """Chronological events (oldest first) across all indices mentioning an IP, host, user, domain or hash."""
+                        size: int | None = None, cursor: list | None = None) -> dict[str, Any]:
+        """Chronological events (oldest first) across all indices mentioning an IP, host, user, domain or hash.
+        Pass next_cursor back as cursor for the next page."""
         f = app.fields
         kind = detect_kind(value)
         s, e = app.window(start, end)
@@ -102,11 +118,11 @@ def register(app: App) -> None:
                       *f.entity("ip"), *f.entity("host"), *f.entity("user"), *f.entity("domain")})
         body = build_search(query=any_field(entity_fields(app, kind), [value]), start_ms=s, end_ms=e, size=n,
                             time_field=f.time_field, tenant_field=f.tenant_field, tenant=app.tenant,
-                            sort_desc=False, source=src)
-        docs = hits_of(app.search(f.index("all"), body))
-        for d in docs:
+                            sort_desc=False, source=src, search_after=cursor)
+        out = page(app.search(f.index("all"), body), n)
+        for d in out["untrusted_log_content"]:
             d["time"] = iso(d.get(f.time_field))
-        return {"entity": value, "kind": kind, "returned": len(docs), "untrusted_log_content": docs}
+        return {"entity": value, "kind": kind, **out}
 
     @app.tool("entity")
     def first_last_seen(value: str, days: int = 30) -> dict[str, Any]:

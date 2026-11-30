@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
-import os
 import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from .fsutil import append_private, private_dir
 
 RETENTION_DAYS = 90
 
@@ -16,8 +17,9 @@ RETENTION_DAYS = 90
 class AuditLog:
     def __init__(self, directory: Path) -> None:
         self.dir = directory
-        self.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        private_dir(self.dir)
         self._lock = threading.Lock()
+        self._day = ""
         self._purge()
 
     def _purge(self) -> None:
@@ -32,10 +34,10 @@ class AuditLog:
     def record(self, **fields: Any) -> None:
         now = datetime.now(UTC)
         line = json.dumps({"ts": now.isoformat(timespec="milliseconds"), **fields}, default=str)
-        path = self.dir / f"audit-{now:%Y-%m-%d}.jsonl"
+        day = f"{now:%Y-%m-%d}"
+        path = self.dir / f"audit-{day}.jsonl"
         with self._lock:
-            new = not path.exists()
-            with path.open("a") as fh:
-                fh.write(line + "\n")
-            if new:
-                os.chmod(path, 0o600)
+            if day != self._day:          # long-running servers purge once per day, not only at start
+                self._day = day
+                self._purge()
+            append_private(path, line + "\n")

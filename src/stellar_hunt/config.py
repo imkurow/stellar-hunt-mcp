@@ -39,7 +39,6 @@ class Profile:
     max_size: int = 1000
     rate_per_sec: float = 5.0
     killswitch_url: str | None = None
-    allow_response: bool = False
     username: str | None = None
     config_dir: Path = Path()
     state_dir: Path = Path()
@@ -73,11 +72,14 @@ def _parse_env(text: str) -> dict[str, str]:
     return out
 
 
-def _int(values: dict[str, str], key: str, default: int) -> int:
+def _int(values: dict[str, str], key: str, default: int, lo: int, hi: int) -> int:
     try:
-        return int(values.get(key) or default)
+        v = int(values.get(key) or default)
     except ValueError as exc:
         raise ConfigError(f"{key} must be an integer") from exc
+    if not lo <= v <= hi:
+        raise ConfigError(f"{key} must be between {lo} and {hi} (got {v})")
+    return v
 
 
 def load_profile(name: str, config_dir: Path | None = None, state_dir: Path | None = None) -> Profile:
@@ -102,9 +104,14 @@ def load_profile(name: str, config_dir: Path | None = None, state_dir: Path | No
     salt = values.get("STELLAR_PII_SALT", "").strip()
     if not salt:
         salt = secrets.token_hex(32)
-        with path.open("a") as fh:
-            fh.write(f"\nSTELLAR_PII_SALT={salt}\n")
-        os.chmod(path, 0o600)
+        try:
+            with path.open("a") as fh:
+                fh.write(f"\nSTELLAR_PII_SALT={salt}\n")
+            os.chmod(path, 0o600)
+        except OSError as exc:
+            # Without a persisted salt every restart would mint new tokens and old ones stop resolving.
+            raise ConfigError(f"cannot save a new STELLAR_PII_SALT to {path} ({exc.strerror}); add a random "
+                              "value (openssl rand -hex 32) to the profile yourself") from exc
 
     mode = values.get("STELLAR_MODE", "readonly").strip().lower()
     if mode not in MODES:
@@ -120,6 +127,12 @@ def load_profile(name: str, config_dir: Path | None = None, state_dir: Path | No
         rate = float(values.get("STELLAR_RATE_PER_SEC") or 5)
     except ValueError as exc:
         raise ConfigError("STELLAR_RATE_PER_SEC must be a number") from exc
+    if not 0.1 <= rate <= 50:
+        raise ConfigError("STELLAR_RATE_PER_SEC must be between 0.1 and 50")
+    max_days = _int(values, "STELLAR_MAX_DAYS", 90, 1, 365)
+    max_size = _int(values, "STELLAR_MAX_SIZE", 1000, 1, 10_000)
+    default_hours = _int(values, "STELLAR_DEFAULT_HOURS", 24, 1, max_days * 24)
+    default_size = _int(values, "STELLAR_DEFAULT_SIZE", 50, 1, max_size)
 
     return Profile(
         name=name,
@@ -130,13 +143,12 @@ def load_profile(name: str, config_dir: Path | None = None, state_dir: Path | No
         tenant_lock=values.get("STELLAR_TENANT_LOCK") or None,
         pii_mode=pii_mode,
         pii_salt=salt.encode(),
-        max_days=_int(values, "STELLAR_MAX_DAYS", 90),
-        default_hours=_int(values, "STELLAR_DEFAULT_HOURS", 24),
-        default_size=_int(values, "STELLAR_DEFAULT_SIZE", 50),
-        max_size=_int(values, "STELLAR_MAX_SIZE", 1000),
+        max_days=max_days,
+        default_hours=default_hours,
+        default_size=default_size,
+        max_size=max_size,
         rate_per_sec=rate,
         killswitch_url=values.get("STELLAR_KILLSWITCH_URL") or None,
-        allow_response=values.get("STELLAR_ALLOW_RESPONSE", "").lower() == "true",
         username=values.get("STELLAR_USERNAME") or None,
         config_dir=config_dir,
         state_dir=(state_dir or default_state_dir()) / name,

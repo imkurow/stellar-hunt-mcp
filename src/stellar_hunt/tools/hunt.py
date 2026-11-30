@@ -2,42 +2,88 @@
 
 from __future__ import annotations
 
+import ipaddress
+import re
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..app import App, buckets, page, total_of
 from ..guards import MAX_BUCKETS, GuardError, build_search, cap_aggs, check_index, enforce_time_filter
-from ._common import agg_field, any_field, detect_kind, iso
+from ._common import agg_field, any_field, detect_kind, family, iso
+from .entity import entity_fields
 from .logs import run_search
 
 INTERVAL_MS = {"m": 60_000, "h": 3_600_000, "d": 86_400_000}
-MAX_IOCS = 5000
-IOC_BATCH = 100
+MAX_IOCS = 1000
+IOC_BATCH = 200
+_REFANG = [(re.compile(r"^hxxp", re.I), "http"), (re.compile(r"\[\.\]|\(\.\)|\{\.\}|\[dot\]", re.I), "."),
+           (re.compile(r"\[:\]"), ":"), (re.compile(r"\[@\]|\[at\]", re.I), "@")]
+
+
+def normalize_ioc(raw: str) -> tuple[str, str]:
+    """Refang and reduce an IOC to something the entity fields hold. Returns (value, kind):
+    URLs -> host, ip:port -> ip, CIDR stays a range on IP fields."""
+    v = raw.strip().strip("\"'<>")
+    for rx, rep in _REFANG:
+        v = rx.sub(rep, v)
+    if "://" in v:
+        v = urlsplit(v).hostname or v
+    elif re.fullmatch(r"[\w.-]+\.[A-Za-z]{2,63}/\S*", v):      # domain.tld/path without a scheme
+        v = v.split("/", 1)[0]
+    m = re.fullmatch(r"(\d{1,3}(?:\.\d{1,3}){3}):\d{1,5}", v) or re.fullmatch(r"\[([0-9A-Fa-f:]+)\]:\d{1,5}", v)
+    if m:
+        v = m.group(1)
+    try:
+        net = ipaddress.ip_network(v, strict=False)
+        if "/" in v:
+            return str(net), "cidr"
+    except ValueError:
+        pass
+    return v.rstrip("."), detect_kind(v.rstrip("."))
 
 
 def _interval_ms(interval: str) -> int:
     try:
-        return int(interval[:-1]) * INTERVAL_MS[interval[-1]]
-    except (KeyError, ValueError, IndexError) as exc:
+        n = int(interval[:-1])
+        step = n * INTERVAL_MS[interval[-1]]
+    except (KeyError, ValueError, IndexError, TypeError) as exc:
         raise GuardError("interval must look like 5m, 1h or 1d") from exc
+    if n <= 0:
+        raise GuardError("interval must be positive")
+    return step
 
 
 def _mask_agg_keys(app: App, resp_aggs: dict, req_aggs: dict) -> dict:
-    """Mask bucket keys of raw aggregations using the PII category of the aggregated field."""
+    """Mask bucket keys of raw aggregations using the PII category of the aggregated field.
+    Composite keys are dicts: each part is masked with its own source field."""
     out = {}
     for name, value in resp_aggs.items():
         spec = req_aggs.get(name) or {}
         field = next((b.get("field") for t, b in spec.items() if isinstance(b, dict) and "field" in b), None)
-        sub = spec.get("aggs") or {}
+        parts: dict[str, str | None] = {}
+        for src in (spec.get("composite") or {}).get("sources") or []:
+            for part, body in (src.items() if isinstance(src, dict) else []):
+                inner = next(iter(body.values()), {}) if isinstance(body, dict) else {}
+                parts[part] = inner.get("field") if isinstance(inner, dict) else None
+        sub = spec.get("aggs") or spec.get("aggregations") or {}
+
+        def mask_key(key: Any, parts: dict = parts, field: str | None = field) -> Any:
+            if isinstance(key, dict):
+                return {k: app.privacy.mask_value(v, parts.get(k)) for k, v in key.items()}
+            return app.privacy.mask_value(key, field)
         if isinstance(value, dict) and isinstance(value.get("buckets"), list):
             new_buckets = []
             for b in value["buckets"]:
                 nb = dict(b)
                 if "key" in nb:
-                    nb["key"] = app.privacy.mask_value(nb["key"], field)
-                nb.pop("key_as_string", None) if isinstance(nb.get("key"), str) else None
+                    nb["key"] = mask_key(nb["key"])
+                if not isinstance(nb.get("key"), int | float):
+                    nb.pop("key_as_string", None)
                 nb.update(_mask_agg_keys(app, {k: v for k, v in b.items() if k in sub}, sub))
                 new_buckets.append(nb)
             value = {**value, "buckets": new_buckets}
+            if isinstance(value.get("after_key"), dict):
+                value["after_key"] = mask_key(value["after_key"])
         out[name] = value
     return out
 
@@ -71,7 +117,7 @@ def register(app: App) -> None:
         body["size"] = app.size(body.get("size"))
         aggs_in = body.pop("aggregations", None) or body.pop("aggs", None)
         if aggs_in:
-            body["aggs"] = cap_aggs(aggs_in, e - s)
+            body["aggs"] = cap_aggs(aggs_in, e - s, (s, e))
         safe = enforce_time_filter(body, s, e, f.time_field, f.tenant_field, app.tenant)
         resp = app.search(index, safe)
         out = page(resp, safe["size"])
@@ -96,7 +142,7 @@ def register(app: App) -> None:
             if (e - s) / step > MAX_BUCKETS:
                 raise GuardError(f"too many buckets; use a larger interval than {interval}")
             spec = {"date_histogram": {"field": field if field else f.time_field, "fixed_interval": interval,
-                                       "min_doc_count": 0}}
+                                       "min_doc_count": 0, "hard_bounds": {"min": s, "max": e}}}
         elif agg == "cardinality":
             spec = {"cardinality": {"field": agg_field(app, index, field, s, e)}}
         elif agg in ("stats", "percentiles"):
@@ -116,7 +162,8 @@ def register(app: App) -> None:
         index = check_index(index)
         s, e = app.window(start, end)
         fld, byf = agg_field(app, index, field, s, e), agg_field(app, index, by, s, e)
-        aggs = {"v": {"terms": {"field": fld, "size": max(1, min(int(size), 500))},
+        # Least frequent values first: the rare tail is what stack counting is after.
+        aggs = {"v": {"terms": {"field": fld, "size": max(1, min(int(size), 500)), "order": {"_count": "asc"}},
                       "aggs": {"distinct_by": {"cardinality": {"field": byf}},
                                "top_by": {"terms": {"field": byf, "size": 5}}}}}
         rows = buckets(bounded(index, query, start, end, aggs), "v", fld, {"top_by": byf})
@@ -141,21 +188,23 @@ def register(app: App) -> None:
 
     @app.tool("hunt")
     def ioc_sweep(iocs: list[str], days: int = 30, index: str = "aella-*") -> dict[str, Any]:
-        """Sweep a list of IOCs (IPs, domains, hashes, users, hosts) across the data lake for the last N days.
-        Returns hit count and first/last seen per IOC. Up to 5000 IOCs."""
+        """Sweep a list of IOCs across the data lake for the last N days: IPs, CIDR ranges, domains, URLs
+        (matched by host), hashes, users, hosts and emails. Defanged input (hxxp, [.]) is accepted.
+        Returns hit count, first/last seen and indices per IOC. Up to 1000 IOCs."""
         index = check_index(index)
-        clean = list(dict.fromkeys(i.strip() for i in iocs if i and i.strip()))
+        clean = list(dict.fromkeys(i.strip() for i in iocs if isinstance(i, str) and i.strip()))
         if len(clean) > MAX_IOCS:
-            raise GuardError(f"at most {MAX_IOCS} IOCs per sweep")
+            raise GuardError(f"at most {MAX_IOCS} IOCs per sweep; split the list")
+        norm = {ioc: normalize_ioc(ioc) for ioc in clean}
         s, e = app.window(f"{max(1, int(days))}d", None)
         results: dict[str, dict] = {}
         for i in range(0, len(clean), IOC_BATCH):
             batch = clean[i:i + IOC_BATCH]
             filters = {}
             for n, ioc in enumerate(batch):
-                kind = detect_kind(ioc)
-                flds = f.entity(kind) if kind != "host_or_user" else f.entity("host") + f.entity("user")
-                filters[str(n)] = {"query_string": {"query": any_field(flds, [ioc])}}
+                value, kind = norm[ioc]
+                flds = f.entity("ip") if kind == "cidr" else entity_fields(app, kind)
+                filters[str(n)] = {"query_string": {"query": any_field(flds, [value])}}
             aggs = {"ioc": {"filters": {"filters": filters},
                             "aggs": {"first": {"min": {"field": f.time_field}},
                                      "last": {"max": {"field": f.time_field}},
@@ -165,16 +214,24 @@ def register(app: App) -> None:
             bk = ((app.search(index, body).get("aggregations") or {}).get("ioc") or {}).get("buckets") or {}
             for n, ioc in enumerate(batch):
                 b = bk.get(str(n)) or {}
-                results[ioc] = {"hits": b.get("doc_count", 0), "kind": detect_kind(ioc),
-                                "first_seen": iso((b.get("first") or {}).get("value")),
-                                "last_seen": iso((b.get("last") or {}).get("value")),
-                                "indices": [x.get("key") for x in (b.get("idx") or {}).get("buckets") or []]}
+                value, kind = norm[ioc]
+                row = {"hits": b.get("doc_count", 0), "kind": kind,
+                       "first_seen": iso((b.get("first") or {}).get("value")),
+                       "last_seen": iso((b.get("last") or {}).get("value")),
+                       "indices": sorted({family(str(x.get("key"))) + "-*"
+                                          for x in (b.get("idx") or {}).get("buckets") or []})}
+                if value != ioc:
+                    row["matched_as"] = value
+                results[ioc] = row
         hits = {k: v for k, v in results.items() if v["hits"]}
+        misses = [k for k, v in results.items() if not v["hits"]]
         return {"swept": len(clean), "days": days, "with_hits": len(hits), "hits": hits,
-                "no_hits": [k for k, v in results.items() if not v["hits"]][:200]}
+                "no_hits": misses[:200], "no_hits_total": len(misses)}
 
     @app.tool("hunt", requires="queries")
     def list_saved_queries() -> dict[str, Any]:
         """Saved queries defined in Stellar (name, conditions) — reuse them as hunting starting points."""
         data = (app.client.get("/connect/api/v1/queries") or {}).get("data") or []
+        if app.tenant:
+            data = app.tenant_rows(data)
         return {"count": len(data), "queries": data}

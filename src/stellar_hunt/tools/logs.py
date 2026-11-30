@@ -35,14 +35,15 @@ def default_source(app: App) -> list[str]:
 
 
 def run_search(app: App, index: str, query: str | None, start: str | None, end: str | None,
-               size: int | None, fields: list[str] | None, cursor: list | None) -> dict[str, Any]:
+               size: int | None, fields: list[str] | None, cursor: list | None,
+               extra_fields: list[str] | None = None) -> dict[str, Any]:
     index = check_index(index)
     s, e = app.window(start, end)
     n = app.size(size)
     if fields == ["*"]:  # full documents on request, but fewer of them
         fields, n = None, min(n, FULL_DOC_MAX)
     else:
-        fields = fields or default_source(app)
+        fields = fields or sorted({*default_source(app), *(extra_fields or [])})
     body = build_search(query=query, start_ms=s, end_ms=e, size=n, time_field=app.fields.time_field,
                         tenant_field=app.fields.tenant_field, tenant=app.tenant, source=fields or None,
                         search_after=cursor)
@@ -64,13 +65,16 @@ def register(app: App) -> None:
 
     def make(name: str, what: str):
         def tool(query: str | None = None, start: str | None = None, end: str | None = None,
-                 size: int | None = None, cursor: list | None = None) -> dict[str, Any]:
+                 size: int | None = None, fields: list[str] | None = None,
+                 cursor: list | None = None) -> dict[str, Any]:
             preset = app.fields.preset(name)
             return run_search(app, preset["index"], and_all(preset.get("query"), query), start, end, size,
-                              None, cursor)
+                              fields, cursor, extra_fields=list(preset.get("fields") or []))
         tool.__name__ = f"search_{name}"
         tool.__doc__ = (f"Search {what}. Optional extra Lucene filter in query. Default window 24h. "
-                        f"Preset index/filter are tuned in fields.yaml; results show what was used.")
+                        f"Returns common fields plus this preset's fields; pass fields=[...] for specific "
+                        f"fields or fields=[\"*\"] for full documents (max 50). Preset index/filter/fields "
+                        f"are tuned in fields.yaml; results show what was used.")
         app.tool("logs")(tool)
 
     for preset_name, what in PRESET_DOCS.items():

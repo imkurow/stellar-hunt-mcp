@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from typing import Any
 
@@ -39,7 +40,7 @@ def register(app: App) -> None:
     @app.tool("meta", requires="tenants")
     def list_tenants() -> dict[str, Any]:
         """List tenants your Stellar account can access (cust_id is the tenant id used by other tools)."""
-        data = (app.client.get("/connect/api/v1/tenants") or {}).get("data") or []
+        data = app.tenant_rows((app.client.get("/connect/api/v1/tenants") or {}).get("data"))
         return {"count": len(data), "tenants": data}
 
     @app.tool("meta", requires="tenants")
@@ -54,6 +55,11 @@ def register(app: App) -> None:
     def list_tenant_groups() -> dict[str, Any]:
         """List tenant groups (partner / MSSP groupings of tenants)."""
         data = (app.client.get("/connect/api/v1/tenant_groups") or {}).get("data") or []
+        if app.tenant:
+            # Groups list other tenants; under a tenant lock only groups that contain it are shown.
+            # Member lists name other tenants, so only scalar fields (group id/name) are returned.
+            data = [{k: v for k, v in g.items() if not isinstance(v, list | dict)}
+                    for g in data if isinstance(g, dict) and app.tenant in json.dumps(g, default=str)]
         return {"count": len(data), "groups": data}
 
     @app.tool("meta", requires="data")

@@ -2,20 +2,39 @@
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import random
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 
+from . import __version__
 from .auth import TokenManager
 from .config import Profile
 
 RETRY_STATUSES = {429, 502, 503, 504}
+# A search that timed out (client timeout or 504) is still running on the cluster; retrying it
+# only stacks more load. Searches retry on throttling/unavailable answers only.
+SEARCH_RETRY_STATUSES = {429, 502, 503}
 MAX_ATTEMPTS = 4
+MAX_REQUESTS_PER_CALL = 30
+
+_budget: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar("stellar_request_budget", default=None)
+
+
+@contextlib.contextmanager
+def request_budget(limit: int = MAX_REQUESTS_PER_CALL) -> Iterator[None]:
+    """Cap the HTTP requests (retries included) one tool call may make."""
+    token = _budget.set([limit])
+    try:
+        yield
+    finally:
+        _budget.reset(token)
 
 
 class StellarError(Exception):
@@ -72,7 +91,7 @@ class StellarClient:
         self._http = http or httpx.Client(
             timeout=httpx.Timeout(60.0, connect=10.0),
             verify=True,
-            headers={"User-Agent": "stellar-hunt-mcp/0.1", "Accept": "application/json"},
+            headers={"User-Agent": f"stellar-hunt-mcp/{__version__}", "Accept": "application/json"},
         )
         self._sleep = sleep
         self.tokens = TokenManager(profile.host, profile.api_key, self._http, clock=clock)
@@ -81,33 +100,48 @@ class StellarClient:
     def close(self) -> None:
         self._http.close()
 
-    def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
-        return self._request("GET", path, params=params, retry=True)
+    def get(self, path: str, params: dict[str, Any] | None = None, *, retry: bool = True,
+            timeout: float | None = None) -> Any:
+        return self._request("GET", path, params=params, retry=retry, timeout=timeout)
 
     def post(self, path: str, json: Any = None, params: dict[str, Any] | None = None,
              retry: bool = False) -> Any:
         return self._request("POST", path, params=params, json=json, retry=retry)
 
-    def search(self, index: str, body: dict[str, Any]) -> dict[str, Any]:
+    def search(self, index: str, body: dict[str, Any], *, retry: bool = True,
+               timeout: float | None = None) -> dict[str, Any]:
         # Stellar's data passthrough accepts GET with a JSON body only ("Cannot POST").
         path = f"/connect/api/data/{quote(index, safe='*,-_.')}/_search"
-        return self._request("GET", path, json=body, retry=True)
+        return self._request("GET", path, json=body, retry=retry, timeout=timeout, heavy=True)
 
-    def _request(self, method: str, path: str, *, params=None, json=None, retry: bool) -> Any:
+    def _spend(self, path: str) -> None:
+        left = _budget.get()
+        if left is None:
+            return
+        if left[0] <= 0:
+            raise StellarError(429, path, f"this tool call reached its limit of {MAX_REQUESTS_PER_CALL} API "
+                                          "requests; narrow the query or split the work")
+        left[0] -= 1
+
+    def _request(self, method: str, path: str, *, params=None, json=None, retry: bool,
+                 timeout: float | None = None, heavy: bool = False) -> Any:
         url = f"{self.profile.base_url}{path}"
+        statuses = SEARCH_RETRY_STATUSES if heavy else RETRY_STATUSES
+        extra = {"timeout": timeout} if timeout is not None else {}
         refreshed = False
         attempt = 0
         while True:
             attempt += 1
+            self._spend(path)
             self._limiter.wait()
             headers = {"Authorization": f"Bearer {self.tokens.get()}"}
             try:
-                res = self._http.request(method, url, params=params, json=json, headers=headers)
+                res = self._http.request(method, url, params=params, json=json, headers=headers, **extra)
             except httpx.TimeoutException as exc:
-                if retry and attempt < MAX_ATTEMPTS:
+                if retry and not heavy and attempt < MAX_ATTEMPTS:
                     self._backoff(attempt)
                     continue
-                raise StellarError(0, path, "request timed out") from exc
+                raise StellarError(0, path, "request timed out (narrow the time range or query)") from exc
             except httpx.HTTPError as exc:
                 raise StellarError(0, path, f"cannot reach Stellar: {type(exc).__name__}") from exc
 
@@ -115,7 +149,7 @@ class StellarClient:
                 refreshed = True
                 self.tokens.invalidate()
                 continue
-            if res.status_code in RETRY_STATUSES and retry and attempt < MAX_ATTEMPTS:
+            if res.status_code in statuses and retry and attempt < MAX_ATTEMPTS:
                 self._backoff(attempt, res.headers.get("Retry-After"))
                 continue
             if res.status_code >= 400:

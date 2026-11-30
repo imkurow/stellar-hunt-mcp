@@ -27,7 +27,7 @@ def fetch_cases(app: App, *, tenant: str | None = None, min_score: int | None = 
     if tags:
         params["tags"] = tags
     data = (app.client.get(CASES, params=params) or {}).get("data") or {}
-    return list(data.get("cases") or [])
+    return app.tenant_rows(data.get("cases"), tenant)
 
 
 def _match(c: dict, *, status=None, severity=None, assignee=None, start_ms=None, end_ms=None,
@@ -47,8 +47,8 @@ def _match(c: dict, *, status=None, severity=None, assignee=None, start_ms=None,
 
 
 def _check_tenant(app: App, case: dict[str, Any]) -> dict[str, Any]:
-    if app.tenant and case.get("cust_id") and case.get("cust_id") != app.tenant:
-        raise StellarError(403, CASES, "case belongs to a tenant outside this profile's tenant lock")
+    if not app.in_tenant(case):
+        raise StellarError(403, CASES, "case is outside this profile's tenant lock")
     return case
 
 
@@ -93,7 +93,7 @@ def register(app: App) -> None:
 
     @app.tool("triage")
     def get_case(case_id: str) -> dict[str, Any]:
-        """Full details of one case by ticket number (e.g. '1300') or record _id."""
+        """Full details of one case by ticket number (e.g. '42') or record _id."""
         return {"case": resolve_case(app, case_id)}
 
     @app.tool("triage")
@@ -107,12 +107,21 @@ def register(app: App) -> None:
     def my_queue(limit: int = 25) -> dict[str, Any]:
         """Open cases assigned to me plus unassigned open cases, highest score first."""
         me = app.identity()
-        cases = [c for c in fetch_cases(app, sort="score") if str(c.get("status", "")).lower() not in CLOSED]
+        limit = max(1, min(int(limit), 200))
+        fetched = fetch_cases(app, sort="score")
+        cases = [c for c in fetched if str(c.get("status", "")).lower() not in CLOSED]
+        cases.sort(key=lambda c: -(c.get("score") or 0) if isinstance(c.get("score"), int | float) else 0)
         mine = [case_summary(c) for c in cases if me and str(c.get("assignee") or "").lower() == me.lower()]
         unassigned = [case_summary(c) for c in cases if not c.get("assignee")]
-        out: dict[str, Any] = {"me": me, "mine": mine[:limit], "unassigned": unassigned[:limit]}
+        out: dict[str, Any] = {"me": me, "mine": mine[:limit], "unassigned": unassigned[:limit],
+                               "mine_total": len(mine), "unassigned_total": len(unassigned)}
+        notes = []
         if not me:
-            out["note"] = "set STELLAR_USERNAME in your profile so 'mine' can be computed"
+            notes.append("set STELLAR_USERNAME in your profile so 'mine' can be computed")
+        if len(fetched) >= FETCH_CAP:
+            notes.append(f"computed from the {FETCH_CAP} highest-score cases only")
+        if notes:
+            out["note"] = "; ".join(notes)
         return out
 
     @app.tool("triage")
@@ -122,7 +131,9 @@ def register(app: App) -> None:
         sla = {"critical": critical_h, "high": high_h, "medium": medium_h, "low": low_h}
         now = time.time() * 1000
         rows = []
-        for c in fetch_cases(app):
+        limit = max(1, min(int(limit), 200))
+        fetched = fetch_cases(app)
+        for c in fetched:
             if str(c.get("status", "")).lower() in CLOSED or c.get("acknowledged"):
                 continue
             hours = sla.get(str(c.get("severity", "")).lower())
@@ -133,7 +144,10 @@ def register(app: App) -> None:
                 rows.append({**case_summary(c), "age_hours": round(age, 1), "sla_hours": hours,
                              "breached": age >= hours})
         rows.sort(key=lambda r: (not r["breached"], -r["age_hours"]))
-        return {"count": len(rows), "returned": min(len(rows), limit), "cases": rows[:limit]}
+        out: dict[str, Any] = {"count": len(rows), "returned": min(len(rows), limit), "cases": rows[:limit]}
+        if len(fetched) >= FETCH_CAP:
+            out["note"] = f"checked the latest {FETCH_CAP} cases only; older open cases may also be at risk"
+        return out
 
     @app.tool("triage")
     def case_stats(start: str | None = None, end: str | None = None, tenant: str | None = None) -> dict[str, Any]:

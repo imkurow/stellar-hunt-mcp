@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.2.0 — 2026-11-30
+Production-readiness audit (privacy, guardrails, tenant isolation, tool logic, config).
+
+### Privacy
+- PII fields match on every dotted suffix: nested `winlog.event_data.TargetUserName`, `_source.user.name`, `host.name`, `office365.UserId` are masked.
+- Values restored from tokens are re-masked in that call's output (also short or numeric ones) and join the known-values pass.
+- Lucene restore depends on position: whole phrase, inside a phrase, next to a wildcard, or bare term. Case variants of a token are OR-ed.
+- Unknown or expired tokens are rejected (`guardrail`) instead of being sent to Stellar as text.
+- Token `last_seen` is refreshed on use; expired tokens are purged hourly. Concurrent processes share `pii.db` safely (`INSERT OR IGNORE`).
+- State folder is chmod 700; `pii.db` and audit files are created 0600 with no permission window.
+- Private IPs are an explicit list (RFC1918, CGNAT, link-local, ULA). Documentation/benchmark ranges are public.
+- External FQDNs in `*_host` (paired with a public IP) stay visible as IOCs; known values no longer rewrite domains (`acme` vs `acme.com`).
+- `alert_context` pivot values and composite aggregation keys are masked.
+- Secret redaction no longer eats prose such as `token: cannot refresh`.
+
+### Guardrails
+- `raw_query` aggregations: per-type parameter allowlist, `significant_terms` and `min_doc_count: 0` on terms rejected, list/shard/precision caps, at most 3 levels and 10,000 buckets per branch, `date_histogram` gets `hard_bounds`.
+- `raw_query` top-level keys are allowlisted (no `knn`, `rescore`, `suggest`, `pit`, ...). Terms lookups, `wrapper`, `percolate`, `more_like_this`, `indexed_shape` and join queries are rejected.
+- Searches are not retried after a timeout or 504. Each tool call may make at most 30 API requests. `ioc_sweep` takes up to 1000 IOCs (batches of 200).
+- Histogram intervals: zero/negative rejected; `fixed_interval` and `calendar_interval` validated separately.
+
+### Tenant isolation
+- With `STELLAR_TENANT_LOCK`, every REST result (cases, tenants, tenant groups, sensors, connectors, saved queries) is filtered locally and fails closed.
+
+### Tool fixes
+- `silent_sources` works (raw epoch values from min/max aggregations); `rare_values` first/last too.
+- `agg_field` probes once per (index, field) on a short window and does not cache guesses. Numeric-name detection is anchored.
+- Preset search tools take `fields` and return preset-specific fields (command lines, logon fields, email sender/recipient/subject, O365/AWS fields).
+- `entity_timeline` paginates. Related entities cover source and destination fields.
+- `ioc_sweep` accepts defanged IOCs, URLs (by host), `ip:port` and CIDR ranges.
+- `stack_count` lists the rare tail first. `my_queue` sorts by score; queue and SLA tools note the 500-case cap.
+- `shift_handover` uses `closed_at` when present and survives a sensor API error. `truncated` is set only when a full page came back.
+- Sensor heartbeats in epoch seconds are understood; `connector_health` ignores numeric/boolean "error" keys.
+
+### Config and operations
+- Startup probe hides tools only on 401/403/404; transient errors register tools as `unverified`. Probes use a 10 s timeout without retry.
+- Out-of-range `STELLAR_MAX_DAYS`, `STELLAR_MAX_SIZE`, `STELLAR_DEFAULT_*` and `STELLAR_RATE_PER_SEC` stop startup with a clear message. Unused `STELLAR_ALLOW_RESPONSE` removed.
+- An unwritable profile without a salt is a config error instead of a crash.
+- `--check` output is redacted and masked. The MCP server reports its version.
+- Audit log purges daily in long-running servers.
+- CI: gitleaks rule for real `*.stellarcyber.cloud` host names; `.env.example` uses `example.invalid`.
+
 ## 0.1.0 — 2026-11-30
 - First release, read-only (fase 1).
 - Per-user scoped API key auth (JWT exchange, refresh every 9 minutes).

@@ -29,10 +29,12 @@ def test_redact_secret_keys_and_connector_configuration():
 
 
 def test_redact_free_text():
-    s = redact("curl -H 'Authorization: Bearer abc.def.ghi' password=hunter2 token: xyz")  # gitleaks:allow
+    s = redact("curl -H 'Authorization: Bearer abc.def.ghi' password=hunter2 token: x9y8z7w6v5u4t3")  # gitleaks:allow
     assert "abc.def.ghi" not in s
     assert "hunter2" not in s
-    assert "xyz" not in s
+    assert "x9y8z7w6v5u4t3" not in s
+    # prose after "token:" is not a secret
+    assert redact("token: cannot refresh") == "token: cannot refresh"
     jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl"
     assert jwt not in redact(f"token was {jwt}")
 

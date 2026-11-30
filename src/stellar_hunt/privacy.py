@@ -15,7 +15,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import ipaddress
-import os
 import re
 import sqlite3
 import threading
@@ -24,11 +23,15 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from .fsutil import private_dir, touch_private
+from .guards import GuardError
+
 CATEGORIES = ("EMAIL", "USER", "HOST", "IP", "MAC", "PHONE", "NIK", "CARD")
 TOKEN_RE = re.compile(r"(?<![0-9A-Za-z_])(?:EMAIL|USER|HOST|IP|MAC|PHONE|NIK|CARD)_[0-9a-f]{16,32}(?![0-9a-f])")
-QUOTED_TOKEN_RE = re.compile(r'"?' + TOKEN_RE.pattern + r'"?')
 RETENTION_S = 30 * 86400
 TOKEN_LENGTHS = (16, 24, 32)
+_TOUCH_EVERY_S = 86400
+_PURGE_EVERY_S = 3600
 
 # ---- secrets ---------------------------------------------------------------
 _SECRET_KEYS = {"password", "passwd", "pwd", "secret", "client_secret", "secret_key", "token", "access_token",
@@ -37,10 +40,14 @@ _SECRET_KEYS = {"password", "passwd", "pwd", "secret", "client_secret", "secret_
 _SECRET_SUFFIXES = ("_password", "_passwd", "_secret", "_token", "_api_key", "_apikey", "_private_key",
                     "_credential", "_credentials")
 _SECRET_TEXT_RES = [
-    (re.compile(r"(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{4,}", re.I), r"\1 [REDACTED]"),
+    (re.compile(r"(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}", re.I), r"\1 [REDACTED]"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}"), "[REDACTED_JWT]"),
-    (re.compile(r"((?:passw(?:or)?d|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|token)\s*[=:]\s*)"
-                r"(\"[^\"]*\"|'[^']*'|[^\s,;&]+)", re.I), r"\1[REDACTED]"),
+    # Passwords: any value. Tokens/keys: only values that look like one (long, with a digit), so
+    # prose such as "token: cannot refresh" stays readable.
+    (re.compile(r"((?:passw(?:or)?d|pwd|secret)\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;&]+)", re.I),
+     r"\1[REDACTED]"),
+    (re.compile(r"((?:api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|token)\s*[=:]\s*[\"']?)"
+                r"(?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=-]{12,}", re.I), r"\1[REDACTED]"),
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),
      "[REDACTED_PRIVATE_KEY]"),
 ]
@@ -89,7 +96,14 @@ _WIN_KV_RE = re.compile(
     r"([^\s\",;]{2,128})", re.I)
 _SSH_USER_RE = re.compile(r"\b((?:password|publickey|keyboard-interactive) for (?:invalid user )?|"
                           r"Invalid user |user )([A-Za-z0-9._-]{2,32})(?= from\b)")
-_CGNAT = ipaddress.ip_network("100.64.0.0/10")
+# Customer address space only. Documentation/benchmark ranges (TEST-NET, 198.18/15) are deliberately
+# absent: Python's is_private includes them, but they are public-style IOCs in practice.
+_PRIVATE_NETS = tuple(ipaddress.ip_network(n) for n in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16",
+    "fc00::/7", "fe80::/10"))
+# Host names under these suffixes are internal even when paired with a public IP.
+_INTERNAL_SUFFIXES = (".local", ".lan", ".corp", ".internal", ".intranet", ".intra", ".home", ".localdomain",
+                      ".ad", ".private", ".domain", ".office", ".home.arpa")
 # Exact identifier keys whose values must stay untouched (record ids, epochs).
 _SKIP_KEYS = {"_id", "_index", "stellar_uuid", "cust_id", "tenantid", "tenant_id", "org_id", "ticket_id",
               "timestamp", "created_at", "modified_at", "closed_at", "acknowledged_at", "id", "next_cursor",
@@ -101,6 +115,7 @@ _NOT_PII = {"admin", "administrator", "root", "system", "nt authority", "nt auth
             "users", "service", "local service", "network service", "anonymous logon", "-", "n/a", "na",
             "unknown", "null", "none", "localhost", "dwm-1", "umfd-0", "umfd-1"}
 _KNOWN_CATS = ("USER", "HOST", "EMAIL")
+_LUCENE_SPECIAL_RE = re.compile(r'([+\-=&|><!(){}\[\]^"~*?:\\/ ])')
 
 
 def _is_private_ip(value: str) -> bool:
@@ -108,11 +123,9 @@ def _is_private_ip(value: str) -> bool:
         ip = ipaddress.ip_address(value.strip())
     except ValueError:
         return False
-    if ip.is_loopback or ip.is_unspecified or ip.is_multicast:
-        return False
-    if ip.version == 4 and ip in _CGNAT:
-        return True
-    return ip.is_private and not ip.is_reserved
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return any(ip in net for net in _PRIVATE_NETS if net.version == ip.version)
 
 
 def _looks_like_ip(value: str) -> bool:
@@ -121,6 +134,12 @@ def _looks_like_ip(value: str) -> bool:
         return True
     except ValueError:
         return False
+
+
+def _is_public_fqdn(value: str) -> bool:
+    v = value.strip().lower().rstrip(".")
+    return "." in v and not _looks_like_ip(v) and not v.endswith(_INTERNAL_SUFFIXES) \
+        and re.fullmatch(r"[a-z0-9._-]+\.[a-z]{2,63}", v) is not None
 
 
 def _luhn(digits: str) -> bool:
@@ -136,10 +155,46 @@ def _luhn(digits: str) -> bool:
 
 
 def field_category(pii_fields: dict[str, str], field: str | None) -> str | None:
+    """Category of a field path. Every dotted suffix is tried, so ``winlog.event_data.TargetUserName``
+    and ``_source.user.name`` match the ``event_data.TargetUserName`` / ``user.name`` entries."""
     if not field:
         return None
-    base = field.removesuffix(".keyword").lower()
-    return pii_fields.get(base) or pii_fields.get(base.rsplit(".", 1)[-1])
+    parts = field.removesuffix(".keyword").lower().split(".")
+    for i in range(len(parts)):
+        cat = pii_fields.get(".".join(parts[i:]))
+        if cat:
+            return cat
+    return None
+
+
+def lucene_escape(term: str) -> str:
+    """Escape a value for use as a bare Lucene term (wildcards, unquoted)."""
+    return _LUCENE_SPECIAL_RE.sub(r"\\\1", term)
+
+
+def _phrase_escape(term: str) -> str:
+    return term.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _unescaped_quotes(text: str, end: int) -> int:
+    n, i = 0, 0
+    while i < end:
+        if text[i] == "\\":
+            i += 2
+            continue
+        if text[i] == '"':
+            n += 1
+        i += 1
+    return n
+
+
+def _boundary_pattern(values: list[str]) -> re.Pattern | None:
+    if not values:
+        return None
+    vals = sorted(set(values), key=len, reverse=True)
+    # A trailing "." only ends the match when no label follows, so known "acme" never rewrites
+    # the domain "acme.com" while "logged on as budi." is still masked.
+    return re.compile(r"(?<![\w.@-])(?:" + "|".join(re.escape(v) for v in vals) + r")(?![\w@-]|\.[\w-])", re.I)
 
 
 class Pseudonymizer:
@@ -147,20 +202,36 @@ class Pseudonymizer:
         self.salt = salt
         self.mode = mode
         self.pii_fields = {k.lower(): v for k, v in pii_fields.items()}
-        self._cache: dict[str, str] = {}      # token -> value
-        self._known: dict[str, str] = {}      # lower(value) -> token, for USER/HOST/EMAIL
+        self._cache: dict[str, str] = {}              # token -> value (first seen)
+        self._variants: dict[str, set[str]] = {}      # token -> every spelling seen (case variants)
+        self._known: dict[str, str] = {}              # lower(value) -> token, for USER/HOST/EMAIL
         self._known_re: re.Pattern | None = None
         self._known_size = -1
+        self._touched: dict[str, float] = {}
         self._lock = threading.RLock()
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-        if not db_path.exists():
-            db_path.touch(mode=0o600)
-        os.chmod(db_path, 0o600)
-        self._db = sqlite3.connect(str(db_path), check_same_thread=False)
+        private_dir(db_path.parent)
+        touch_private(db_path)
+        self._db = sqlite3.connect(str(db_path), check_same_thread=False, timeout=10)
         self._db.execute("CREATE TABLE IF NOT EXISTS pii (token TEXT PRIMARY KEY, category TEXT, value TEXT, "
                          "last_seen INTEGER)")
-        self._db.execute("DELETE FROM pii WHERE last_seen < ?", (int(time.time()) - RETENTION_S,))
-        self._db.commit()
+        self._db.execute("CREATE TABLE IF NOT EXISTS pii_variant (token TEXT, value TEXT, "
+                         "PRIMARY KEY(token, value))")
+        self._last_purge = 0.0
+        self._purge()
+
+    def _purge(self) -> None:
+        now = time.time()
+        with self._lock:
+            cutoff = int(now) - RETENTION_S
+            self._db.execute("DELETE FROM pii_variant WHERE token IN (SELECT token FROM pii WHERE last_seen < ?)",
+                             (cutoff,))
+            self._db.execute("DELETE FROM pii WHERE last_seen < ?", (cutoff,))
+            self._db.commit()
+            self._last_purge = now
+
+    def _maybe_purge(self) -> None:
+        if time.time() - self._last_purge > _PURGE_EVERY_S:
+            self._purge()
 
     # -- tokens --------------------------------------------------------------
     @staticmethod
@@ -173,21 +244,32 @@ class Pseudonymizer:
         norm = self._norm(value, category)
         digest = hmac.new(self.salt, f"{category}\0{norm}".encode(), hashlib.sha256).hexdigest()
         with self._lock:
+            self._maybe_purge()
             for length in TOKEN_LENGTHS:
                 tok = f"{category}_{digest[:length]}"
                 existing = self._lookup(tok)
-                if existing is None or self._norm(existing, category) == norm:
+                if existing is None:
+                    # OR IGNORE + re-select: another server process may have inserted it meanwhile.
+                    self._db.execute("INSERT OR IGNORE INTO pii(token, category, value, last_seen) "
+                                     "VALUES(?,?,?,?)", (tok, category, value, int(time.time())))
+                    self._db.commit()
+                    self._touched[tok] = time.time()
+                    existing = self._lookup(tok)
+                if existing is not None and self._norm(existing, category) == norm:
                     break
             else:  # pragma: no cover - 128-bit collision
                 raise RuntimeError("PII token collision")
-            if existing is None:
-                self._db.execute("INSERT INTO pii(token, category, value, last_seen) VALUES(?,?,?,?)",
-                                 (tok, category, value, int(time.time())))
-                self._db.commit()
-            self._cache[tok] = existing if existing is not None else value
+            self._add_variant(tok, value.strip())
             if category in _KNOWN_CATS and len(norm) >= 3 and not norm.isdigit():
                 self._known[norm] = tok
         return tok
+
+    def _add_variant(self, tok: str, value: str) -> None:
+        seen = self._variants.setdefault(tok, set())
+        if value and value not in seen:
+            seen.add(value)
+            self._db.execute("INSERT OR IGNORE INTO pii_variant(token, value) VALUES(?,?)", (tok, value))
+            self._db.commit()
 
     def _lookup(self, tok: str) -> str | None:
         val = self._cache.get(tok)
@@ -196,20 +278,96 @@ class Pseudonymizer:
             val = row[0] if row else None
             if val is not None:
                 self._cache[tok] = val
+        if val is not None and time.time() - self._touched.get(tok, 0) > _TOUCH_EVERY_S:
+            # Tokens still in use must not expire while the model holds them.
+            self._db.execute("UPDATE pii SET last_seen=? WHERE token=?", (int(time.time()), tok))
+            self._db.commit()
+            self._touched[tok] = time.time()
         return val
 
-    def unmask(self, text: str, quote: Callable[[str], str] | None = None) -> str:
-        """Replace tokens with real values. With ``quote`` (Lucene contexts) each restored value is
-        emitted as an escaped phrase so backslashes and spaces survive."""
-        def repl(m: re.Match) -> str:
-            raw = m.group(0)
-            tok = raw.strip('"')
-            with self._lock:
-                val = self._lookup(tok)
+    def variants(self, tok: str) -> list[str]:
+        """Every spelling seen for a token (keyword fields are case-sensitive)."""
+        with self._lock:
+            first = self._lookup(tok)
+            if first is None:
+                return []
+            rows = self._db.execute("SELECT value FROM pii_variant WHERE token=?", (tok,)).fetchall()
+            vals = {first.strip(), *(r[0] for r in rows)}
+            self._variants[tok] = set(vals)
+        return sorted(vals, key=lambda v: (v != first.strip(), v))
+
+    def _restore(self, tok: str, restored: dict[str, str] | None) -> str:
+        with self._lock:
+            val = self._lookup(tok)
             if val is None:
-                return raw
-            return quote(val) if quote else (raw.replace(tok, val))
-        return (QUOTED_TOKEN_RE if quote else TOKEN_RE).sub(repl, text)
+                raise GuardError(f"unknown or expired privacy token {tok}; re-run the query that produced it")
+            cat = tok.split("_", 1)[0]
+            norm = self._norm(val, cat)
+            if cat in _KNOWN_CATS and len(norm) >= 3 and not norm.isdigit():
+                self._known[norm] = tok
+        if restored is not None:
+            for v in self.variants(tok) or [val]:
+                restored[v] = tok
+        return val
+
+    def unmask(self, text: str, quote: Callable[[str], str] | None = None,
+               restored: dict[str, str] | None = None) -> str:
+        """Replace tokens with real values; unknown tokens raise GuardError.
+
+        With ``quote`` (Lucene query strings) the restored value is escaped for where the token
+        sits: ``"TOKEN"`` or a bare term becomes a quoted phrase (all case variants OR-ed), a
+        token inside a longer phrase is phrase-escaped, and a token next to ``*``/``?`` becomes
+        an escaped bare term so the wildcard keeps working. ``restored`` collects value -> token
+        so the caller can re-mask anything the backend echoes back.
+        """
+        if quote is None:
+            return TOKEN_RE.sub(lambda m: self._restore(m.group(0), restored), text)
+        out, pos = [], 0
+        for m in TOKEN_RE.finditer(text):
+            s, e = m.span()
+            tok = m.group(0)
+            val = self._restore(tok, restored)
+            inside = _unescaped_quotes(text, s) % 2 == 1
+            if inside and text[s - 1] == '"' and text[e:e + 1] == '"':
+                variants = self.variants(tok) or [val]
+                rep = quote(variants[0]) if len(variants) == 1 else \
+                    "(" + " OR ".join(quote(v) for v in variants) + ")"
+                out.append(text[pos:s - 1] + rep)
+                pos = e + 1
+                continue
+            if inside:
+                rep = _phrase_escape(val)
+            elif text[e:e + 1] in ("*", "?") or (s > 0 and text[s - 1] in ("*", "?")):
+                rep = lucene_escape(val)
+            else:
+                variants = self.variants(tok) or [val]
+                rep = quote(variants[0]) if len(variants) == 1 else \
+                    "(" + " OR ".join(quote(v) for v in variants) + ")"
+            out.append(text[pos:s] + rep)
+            pos = e
+        out.append(text[pos:])
+        return "".join(out)
+
+    def remask(self, obj: Any, restored: dict[str, str]) -> Any:
+        """Re-tokenize values this call restored from tokens, wherever the backend echoed them
+        (covers short and numeric values that the known-values pass skips)."""
+        if self.mode == "off" or not restored:
+            return obj
+        rx = _boundary_pattern([v for v in restored if v.strip()])
+        if rx is None:
+            return obj
+        low = {v.lower(): t for v, t in restored.items()}
+
+        def sub(s: str) -> str:
+            return rx.sub(lambda m: low.get(m.group(0).lower(), m.group(0)), s)
+
+        def walk(o: Any) -> Any:
+            if isinstance(o, dict):
+                return {(sub(k) if isinstance(k, str) else k): walk(v) for k, v in o.items()}
+            if isinstance(o, list):
+                return [walk(v) for v in o]
+            return sub(o) if isinstance(o, str) else o
+        return walk(obj)
 
     # -- masking -------------------------------------------------------------
     def mask(self, obj: Any) -> Any:
@@ -219,16 +377,31 @@ class Pseudonymizer:
         return self._walk(obj, "")
 
     def _category(self, key: str, path: str) -> str | None:
-        return self.pii_fields.get(path.lower()) or self.pii_fields.get(key.lower())
+        return field_category(self.pii_fields, path) or field_category(self.pii_fields, key)
+
+    @staticmethod
+    def _public_hosts(obj: dict) -> set[str]:
+        """``*_host`` keys whose paired IP (``srcip_host`` -> ``srcip``) is public: that host name is
+        an external FQDN (an IOC), not a customer asset."""
+        out = set()
+        for k, v in obj.items():
+            if isinstance(k, str) and k.endswith("_host") and isinstance(v, str) and _is_public_fqdn(v):
+                ip = obj.get(k[:-5])
+                if isinstance(ip, str) and _looks_like_ip(ip.strip()) and not _is_private_ip(ip):
+                    out.add(k)
+        return out
 
     def _collect(self, obj: Any, path: str) -> None:
         """Phase 1: tokenize values of structured PII fields so phase 2 can find them in free text."""
         if isinstance(obj, dict):
             t = obj.get("type")
             obs_cat = _OBS_TYPES.get(t.lower()) if isinstance(t, str) and "value" in obj else None
+            public = self._public_hosts(obj)
             for k, v in obj.items():
                 key = str(k)
                 child = f"{path}.{key}" if path else key
+                if key in public:
+                    continue
                 cat = obs_cat if (obs_cat and key == "value") else self._category(key, child)
                 if cat:
                     for s in (v if isinstance(v, list) else [v]):
@@ -244,11 +417,15 @@ class Pseudonymizer:
         if isinstance(obj, dict):
             t = obj.get("type")
             obs_cat = _OBS_TYPES.get(t.lower()) if isinstance(t, str) and "value" in obj else None
+            public = self._public_hosts(obj)
             out = {}
             for k, v in obj.items():
                 key = str(k)
                 child = f"{path}.{key}" if path else key
                 new_key = self.mask_text(key) if isinstance(k, str) else k
+                if key in public:
+                    out[new_key] = v
+                    continue
                 if obs_cat and key == "value" and isinstance(v, str):
                     out[new_key] = self._mask_field(v, obs_cat)
                     continue
@@ -282,6 +459,12 @@ class Pseudonymizer:
         cat = field_category(self.pii_fields, field)
         return self._mask_field(value, cat) if cat else self.mask_text(value)
 
+    def mask_as(self, value: Any, cat: str) -> Any:
+        """Mask a value whose PII category is known from context (pivot values, composite keys)."""
+        if self.mode == "off" or not isinstance(value, str):
+            return value
+        return self._mask_field(value, cat)
+
     def _mask_field(self, value: str, cat: str) -> str:
         v = value.strip()
         if not v or TOKEN_RE.fullmatch(v):
@@ -301,9 +484,7 @@ class Pseudonymizer:
     def _known_pattern(self) -> re.Pattern | None:
         with self._lock:
             if self._known_size != len(self._known):
-                vals = sorted(self._known, key=len, reverse=True)
-                self._known_re = (re.compile(r"(?<![\w.@-])(?:" + "|".join(re.escape(v) for v in vals) +
-                                             r")(?![\w@-])", re.I) if vals else None)
+                self._known_re = _boundary_pattern(list(self._known))
                 self._known_size = len(self._known)
             return self._known_re
 

@@ -46,7 +46,7 @@ class TokenManager:
         except httpx.HTTPError as exc:
             raise StellarError(0, TOKEN_PATH, f"cannot reach Stellar: {type(exc).__name__}") from exc
         if res.status_code != 200:
-            hint = " (check STELLAR_API_KEY is a valid, non-revoked scoped key)" if res.status_code == 401 else ""
+            hint = " (the profile's scoped API key is invalid, expired or revoked)" if res.status_code == 401 else ""
             raise StellarError(res.status_code, TOKEN_PATH, short_message(res) + hint)
         try:
             token = res.json()["access_token"]
