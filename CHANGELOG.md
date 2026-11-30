@@ -32,3 +32,4 @@
 - A public IP that Stellar copies into `*_host` stays visible instead of being masked as a host.
 - Aggregation-only queries and entity investigations report exact totals; capped totals carry `total_is_lower_bound`.
 - More PII fields mapped (hostip_*, agent/host names, Windows event_data, Office 365 user/IP fields).
+- Sensor host names and sensor IPs are masked in `sensor_status`, `list_sensors` and `shift_handover`; staleness also uses `last_stats_time`.

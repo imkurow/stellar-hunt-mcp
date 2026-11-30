@@ -21,7 +21,7 @@ def sensor_offline_reason(s: dict[str, Any], now_ms: float) -> str | None:
     for key in ("online", "is_online", "connected"):
         if s.get(key) is False:
             return f"{key}=false"
-    for key in ("last_seen", "last_heartbeat", "last_update", "last_active", "last_reported"):
+    for key in ("last_stats_time", "last_seen", "last_heartbeat", "last_update", "last_active", "last_reported"):
         v = s.get(key)
         if isinstance(v, int | float) and v > 1e12 and now_ms - v > STALE_MS:
             return f"{key} {iso(v)}"
@@ -79,7 +79,9 @@ def register(app: App) -> None:
         for s in fetch_sensors(app, tenant):
             reason = sensor_offline_reason(s, now)
             if reason or not offline_only:
-                rows.append({"name": s.get("name") or s.get("hostname") or s.get("_id"),
+                # Sensor names are customer host names: keep them under a PII-mapped key.
+                rows.append({"hostname": s.get("hostname") or s.get("name") or s.get("sensor_id"),
+                             "sensor_id": s.get("sensor_id"),
                              "tenant": s.get("cust_name") or s.get("cust_id"), "offline": bool(reason),
                              "reason": reason, "version": s.get("version") or s.get("sw_version")})
         return {"count": len(rows), "sensors": rows}

@@ -60,7 +60,9 @@ def register(app: App) -> None:
 
         if app.capability_ok("sensors"):
             off = [(s, r) for s in fetch_sensors(app) if (r := sensor_offline_reason(s, now_ms))]
-            parts.append(_section("Offline sensors", [f"- {s.get('name') or s.get('_id')}: {r}" for s, r in off]))
+            parts.append(_section("Offline sensors", [
+                f"- {app.privacy.mask_value(s.get('hostname') or s.get('sensor_id') or '?', 'hostname')}: {r}"
+                for s, r in off]))
         if app.capability_ok("data"):
             try:
                 sil = silent(app, min(hours, 24), 7)

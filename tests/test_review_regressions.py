@@ -244,3 +244,27 @@ def test_aggregation_queries_count_exactly():
     from stellar_hunt.guards import build_search
     assert build_search(query=None, start_ms=1, end_ms=2, size=0)["track_total_hits"] is True
     assert build_search(query=None, start_ms=1, end_ms=2, size=5)["track_total_hits"] == 10000
+
+
+def test_sensor_hostnames_masked(profile):
+    app, client = make_app(profile)
+    client.get_routes["/connect/api/v1/data_sensors"] = {"sensors": [
+        {"hostname": "AD01-SVR-VX", "sensor_id": "s1", "connection_status": "disconnected",
+         "local_ip_address": "10.1.1.5", "cust_name": "Tenant A"}]}
+    for tool in ("sensor_status", "list_sensors"):
+        out = json.dumps(app.handlers[tool](offline_only=False) if tool == "sensor_status" else app.handlers[tool]())
+        assert "AD01-SVR-VX" not in out and "10.1.1.5" not in out
+        assert "HOST_" in out
+    client.get_routes["/connect/api/v1/cases"] = {"data": {"cases": []}}
+    client.search_handler = lambda i, b: es([], aggs={})
+    md = app.handlers["shift_handover"]()["markdown"]
+    assert "AD01-SVR-VX" not in md and "HOST_" in md
+
+
+def test_sensor_stale_by_last_stats_time():
+    import time as _t
+
+    from stellar_hunt.tools.ops import sensor_offline_reason
+    now = _t.time() * 1000
+    assert sensor_offline_reason({"connection_status": "connected", "last_stats_time": now - 3_600_000}, now)
+    assert sensor_offline_reason({"connection_status": "connected", "last_stats_time": now}, now) is None

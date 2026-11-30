@@ -89,5 +89,7 @@ pii_fields:
   recipient: EMAIL
   contact_email: EMAIL
   srcmac: MAC
+  local_ip_address: IP
+  nat_ip_address: IP
   dstmac: MAC
   contact: USER

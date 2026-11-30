@@ -109,7 +109,9 @@ def test_sensor_status_offline(profile):
         {"name": "s1", "status": "Online", "last_seen": NOW},
         {"name": "s2", "status": "Offline", "last_seen": NOW - 3_600_000}]}
     out = app.handlers["sensor_status"]()
-    assert [s["name"] for s in out["sensors"]] == ["s2"]
+    assert out["count"] == 1
+    assert out["sensors"][0]["reason"] == "status=Offline"
+    assert out["sensors"][0]["hostname"].startswith("HOST_")
 
 
 def test_shift_handover_markdown(profile):
