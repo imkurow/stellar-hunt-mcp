@@ -10,9 +10,9 @@ from pathlib import Path
 from .app import App
 from .config import ConfigError, load_profile
 from .privacy import redact
-from .tools import alerts, entity, hunt, logs, meta, ops, report, triage
+from .tools import alerts, entity, hunt, logs, meta, ops, report, team, triage
 
-MODULES = (meta, triage, alerts, entity, logs, hunt, ops, report)
+MODULES = (meta, triage, alerts, entity, logs, hunt, ops, report, team)
 
 
 def build_app(profile_name: str, config_dir: Path | None = None) -> App:

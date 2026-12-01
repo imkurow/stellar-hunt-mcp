@@ -57,7 +57,7 @@ claude mcp add -s user stellar_acme -- uv run --directory ~/mcp/stellar-hunt-mcp
 ```
 Untuk pelanggan lain, ulangi langkah 2 dan 4 dengan nama profil berbeda (`stellar_custB`, dan seterusnya). Setiap pelanggan berjalan di proses dan kredensial terpisah, jadi datanya tidak bisa tercampur.
 
-## Tool (v0.1, read-only)
+## Tool (52, read-only)
 
 | Toolset | Tool |
 |---|---|
@@ -69,10 +69,11 @@ Untuk pelanggan lain, ulangi langkah 2 dan 4 dengan nama profil berbeda (`stella
 | hunt | `lucene_query`, `raw_query`, `aggregate`, `stack_count`, `rare_values`, `ioc_sweep`, `list_saved_queries` |
 | ops | `list_sensors`, `sensor_status`, `list_connectors`, `connector_health`, `silent_sources`, `ingestion_volume` |
 | report | `shift_handover` |
+| team | `list_users`, `analyst_activity` |
 
 Saat startup, server mengetes endpoint Stellar dengan key-mu. Toolset yang kena 401/403/404 tidak didaftarkan, dan `health_check` menjelaskan alasannya. Kalau Stellar sedang timeout atau error 5xx saat startup, tool tetap didaftarkan dengan status `unverified`, jadi gangguan sesaat tidak menyembunyikan tool. Untuk membatasi toolset, isi `STELLAR_TOOLSETS=meta,triage,alerts` di profil.
 
-Batas per tool call: maksimal 30 request API (termasuk retry), search yang timeout tidak diulang (supaya tidak menumpuk beban di cluster), `ioc_sweep` maksimal 1000 IOC. Agregasi di `raw_query` dibatasi: tipe dan parameter dari allowlist, maksimal 3 level, maksimal 10.000 bucket per cabang.
+Batas per tool call: maksimal 30 request API (termasuk retry; `analyst_activity` 160 karena harus paging log), search yang timeout tidak diulang (supaya tidak menumpuk beban di cluster), `ioc_sweep` maksimal 1000 IOC. Agregasi di `raw_query` dibatasi: tipe dan parameter dari allowlist, maksimal 3 level, maksimal 10.000 bucket per cabang.
 
 Contoh prompt:
 - "Tampilkan case critical/high yang masih open dan belum di-assign"
@@ -81,6 +82,25 @@ Contoh prompt:
 - "Sweep IOC ini 30 hari: 203.0.113.7, hxxps://evil[.]example[.]com/x, 198.51.100.0/24, d41d8cd98f00b204e9800998ecf8427e"
 - "Cari proses yang jarang muncul di aella-wineventlog-* seminggu terakhir"
 - "Buat laporan shift handover 12 jam terakhir"
+- "Siapa saja yang mengubah status alert/case 30 hari terakhir, berapa banyak per orang?"
+- "Review akses: admin tanpa MFA dan akun yang tidak login 30 hari"
+
+### Aktivitas analis (`analyst_activity`)
+
+Stellar mencatat aksi analis di dua tempat, dan tool ini menggabungkan keduanya per user:
+
+| Aksi | Sumber | Catatan |
+|---|---|---|
+| Ubah status alert (Ignored, Closed, In Progress, ...) | `GET /connect/api/v1/user_activities`, Module `Event Action` | Dihitung per alert (`selected`), jadi bulk action 38 alert = 38. Juga memuat login, export, API call. |
+| Ubah status case, assign, resolution, comment | `GET /connect/api/v1/cases/{id}/activities` | Dibaca untuk case yang sudah keluar dari `New` dan diubah di window (default 40 case terbaru, maks 100). |
+
+Batasan:
+- Log aktivitas mengikuti retensi Stellar (di POC sekitar 60 hari). Kalau window lebih tua, tool memberi catatan.
+- Stellar butuh 10-20 detik per halaman log, jadi window 60 hari bisa makan waktu sekitar 1 menit.
+- Case yang hanya di-assign atau dikomentari tapi statusnya tetap `New` tidak terhitung.
+- User yang sudah dihapus tetap muncul dengan `in_user_list: false`.
+
+Toolset `team` membaca daftar user platform. Kalau tidak dibutuhkan, keluarkan `team` dari `STELLAR_TOOLSETS`.
 
 ## Killswitch (mode readonly / update)
 

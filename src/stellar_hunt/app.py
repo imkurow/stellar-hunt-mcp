@@ -18,7 +18,7 @@ from fastmcp import FastMCP
 from . import __version__
 from .audit import AuditLog
 from .capability import Cap, probe
-from .client import StellarClient, StellarError, request_budget
+from .client import MAX_REQUESTS_PER_CALL, StellarClient, StellarError, request_budget
 from .config import Profile
 from .fields import Fields, load_fields
 from .guards import GuardError, clamp_size, time_range
@@ -27,7 +27,7 @@ from .privacy import Pseudonymizer, redact
 
 TOOLSET_REQUIRES: dict[str, str | None] = {
     "meta": None, "triage": "cases", "alerts": "data", "entity": "data", "logs": "data",
-    "hunt": "data", "ops": "sensors", "report": "cases",
+    "hunt": "data", "ops": "sensors", "report": "cases", "team": "users",
 }
 
 _DEFAULT = object()
@@ -63,7 +63,10 @@ class App:
     def capability_ok(self, name: str | None) -> bool:
         return name is None or (name in self.caps and self.caps[name].ok)
 
-    def tool(self, toolset: str, requires: Any = _DEFAULT, write: bool = False) -> Callable:
+    def tool(self, toolset: str, requires: Any = _DEFAULT, write: bool = False,
+             budget: int | None = None) -> Callable:
+        """Register a tool. ``budget`` raises the per-call API request cap for tools that must page
+        through a REST endpoint (default: client.MAX_REQUESTS_PER_CALL)."""
         need = TOOLSET_REQUIRES.get(toolset) if requires is _DEFAULT else requires
 
         def decorator(fn: Callable) -> Callable:
@@ -78,14 +81,14 @@ class App:
                 cap = self.caps.get(need)
                 self.skipped[name] = f"requires '{need}': {cap.reason if cap else 'not probed'}"
                 return fn
-            wrapped = self._wrap(fn, toolset, write)
+            wrapped = self._wrap(fn, toolset, write, budget)
             self.mcp.tool(wrapped, name=name)
             self.registered.append(name)
             self.handlers[name] = wrapped
             return fn
         return decorator
 
-    def _wrap(self, fn: Callable, toolset: str, write: bool) -> Callable:
+    def _wrap(self, fn: Callable, toolset: str, write: bool, budget: int | None = None) -> Callable:
         @functools.wraps(fn)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             started = time.monotonic()
@@ -96,7 +99,7 @@ class App:
                     self.mode.require_update()
                 real_kwargs = {k: self._unmask(v, restored, lucene=(k == "query")) for k, v in kwargs.items()}
                 real_args = [self._unmask(a, restored) for a in args]
-                with request_budget():
+                with request_budget(budget or MAX_REQUESTS_PER_CALL):
                     out = fn(*real_args, **real_kwargs)
             except StellarError as exc:
                 status, out = "error", exc.to_dict()

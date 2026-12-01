@@ -123,10 +123,14 @@ def agg_field(app: App, index: str, field: str, start_ms: int, end_ms: int) -> s
 
 
 def case_summary(c: dict[str, Any]) -> dict[str, Any]:
-    keys = ("_id", "ticket_id", "name", "status", "severity", "score", "assignee", "tags", "cust_id",
-            "tenant_name", "acknowledged", "closed", "size", "alert_count")
+    keys = ("_id", "ticket_id", "name", "status", "severity", "score", "assignee", "assignee_name",
+            "modified_by_name", "tags", "cust_id", "tenant_name", "size", "alert_count")
     out = {k: c[k] for k in keys if k in c}
-    for k in ("created_at", "modified_at", "closed_at", "acknowledged_at"):
-        if c.get(k):
-            out[k] = iso(c[k]) or c[k]
+    # Stellar stores acknowledged/closed as epoch-ms timestamps (0 = not yet).
+    for k in ("created_at", "modified_at", "acknowledged", "closed", "closed_at", "acknowledged_at"):
+        v = c.get(k)
+        if isinstance(v, bool) or not v:
+            continue
+        # Small numbers are flags (1 = yes) on some versions, not timestamps.
+        out[k] = (iso(v) or v) if isinstance(v, int | float) and v > 10**11 else v
     return out

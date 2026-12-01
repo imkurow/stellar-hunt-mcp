@@ -1,6 +1,6 @@
 [project]
 name = "stellar-hunt"
-version = "0.2.0"
+version = "0.3.0"
 description = "Unofficial MCP server for Stellar Cyber: triage, investigation, threat hunting and SOC ops with per-user scoped API keys"
 readme = "README.md"
 requires-python = ">=3.11"

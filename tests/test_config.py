@@ -46,7 +46,7 @@ def test_defaults_and_host_normalised(tmp_path):
     assert p.default_size == 50
     assert p.max_size == 1000
     assert p.pii_mode == "strict"
-    assert p.toolsets == {"meta", "triage", "alerts", "entity", "logs", "hunt", "ops", "report"}
+    assert p.toolsets == {"meta", "triage", "alerts", "entity", "logs", "hunt", "ops", "report", "team"}
     assert p.tenant_lock is None
 
 

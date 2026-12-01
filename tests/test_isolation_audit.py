@@ -84,8 +84,11 @@ def test_probe_hides_only_on_definite_denial(profile):
     respx.get(f"{BASE}/connect/api/v1/connector").mock(return_value=httpx.Response(200, json={}))
     respx.get(f"{BASE}/connect/api/v1/data_sensors").mock(return_value=httpx.Response(404))
     respx.get(f"{BASE}/connect/api/v1/queries").mock(return_value=httpx.Response(200, json={}))
+    respx.get(f"{BASE}/connect/api/v1/users").mock(return_value=httpx.Response(403))
+    respx.get(f"{BASE}/connect/api/v1/user_activities").mock(return_value=httpx.Response(200, json={}))
     caps = probe(StellarClient(profile, sleep=lambda s: None))
     assert caps["cases"].ok and not caps["cases"].verified
     assert caps["tenants"].ok and not caps["tenants"].verified
     assert not caps["data"].ok and not caps["sensors"].ok
     assert caps["connectors"].ok and caps["connectors"].verified
+    assert not caps["users"].ok and caps["user_activities"].ok

@@ -13,7 +13,7 @@ import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
-DEFAULT_TOOLSETS = frozenset({"meta", "triage", "alerts", "entity", "logs", "hunt", "ops", "report"})
+DEFAULT_TOOLSETS = frozenset({"meta", "triage", "alerts", "entity", "logs", "hunt", "ops", "report", "team"})
 MODES = ("readonly", "update")
 PII_MODES = ("strict", "standard", "off")
 _NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
