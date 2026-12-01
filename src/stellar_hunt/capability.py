@@ -35,6 +35,8 @@ def _probes(time_field: str) -> dict[str, tuple]:
         "connectors": ("GET", "/connect/api/v1/connector", None),
         "sensors": ("GET", "/connect/api/v1/data_sensors", None),
         "queries": ("GET", "/connect/api/v1/queries", None),
+        "users": ("GET", "/connect/api/v1/users", None),
+        "user_activities": ("GET", "/connect/api/v1/user_activities", {"limit": 1}),
     }
 
 

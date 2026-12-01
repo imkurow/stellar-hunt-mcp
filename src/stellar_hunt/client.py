@@ -24,13 +24,14 @@ SEARCH_RETRY_STATUSES = {429, 502, 503}
 MAX_ATTEMPTS = 4
 MAX_REQUESTS_PER_CALL = 30
 
+_BUDGET_LOCK = threading.Lock()
 _budget: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar("stellar_request_budget", default=None)
 
 
 @contextlib.contextmanager
 def request_budget(limit: int = MAX_REQUESTS_PER_CALL) -> Iterator[None]:
     """Cap the HTTP requests (retries included) one tool call may make."""
-    token = _budget.set([limit])
+    token = _budget.set([limit, limit])
     try:
         yield
     finally:
@@ -118,8 +119,13 @@ class StellarClient:
         left = _budget.get()
         if left is None:
             return
+        with _BUDGET_LOCK:  # tools may page in worker threads that share the call's budget
+            self._spend_locked(path, left)
+
+    @staticmethod
+    def _spend_locked(path: str, left: list[int]) -> None:
         if left[0] <= 0:
-            raise StellarError(429, path, f"this tool call reached its limit of {MAX_REQUESTS_PER_CALL} API "
+            raise StellarError(429, path, f"this tool call reached its limit of {left[1]} API "
                                           "requests; narrow the query or split the work")
         left[0] -= 1
 

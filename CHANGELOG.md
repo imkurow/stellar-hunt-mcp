@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0 — 2026-12-01
+### New: `team` toolset
+- `list_users`: platform users with role, privilege profile, MFA, last login, failed logins and lock state; flags admins without MFA, never-logged-in and inactive accounts.
+- `analyst_activity`: per-user alert status changes (counted per alert, from the user activity log), case status changes, assignments and comments (from case history), logins and API calls. Optional `user` filter.
+
+### Fixes
+- The cases API returns only a small recent slice without a `FROM~`/`TO~` range. `list_cases`, `my_queue`, `sla_at_risk`, `case_stats`, `shift_handover` and ticket lookup now send a window, filter status server side (case-sensitive names are normalised) and page past 500.
+- Case `assignee` is a user_id: assignee filters and `my_queue` match email, login name, display name or user_id; summaries show `assignee_name`.
+- `acknowledged` and `closed` are epoch-ms timestamps and are shown as ISO times; `shift_handover` uses `closed` for "closed in window".
+- Known-value masking in free text skips common words (`add`, `edit`, `test`, ...) that logs sometimes carry as user names; those values are still masked in their own fields.
+- Per-call request budget is shared safely with worker threads; tools can declare a larger budget.
+- Startup probe checks `users` and `user_activities`.
+
 ## 0.2.0 — 2026-11-30
 Production-readiness audit (privacy, guardrails, tenant isolation, tool logic, config).
 

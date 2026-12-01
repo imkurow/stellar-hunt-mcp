@@ -14,7 +14,7 @@ Claude Code ──stdio──> stellar-hunt --profile <name>
                          mode.py        killswitch: env / MODE file / team URL, strictest wins
                          audit.py       local JSONL audit trail
                          fields.yaml    concept -> Stellar field mapping (override per profile)
-                         tools/         meta, triage, alerts, entity, logs, hunt, ops, report
+                         tools/         meta, triage, alerts, entity, logs, hunt, ops, report, team
                        ──HTTPS──> https://<stellar-host>/connect/api/...
 ```
 

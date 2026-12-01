@@ -115,7 +115,19 @@ _NOT_PII = {"admin", "administrator", "root", "system", "nt authority", "nt auth
             "users", "service", "local service", "network service", "anonymous logon", "-", "n/a", "na",
             "unknown", "null", "none", "localhost", "dwm-1", "umfd-0", "umfd-1"}
 _KNOWN_CATS = ("USER", "HOST", "EMAIL")
+# Known values are also masked inside free text. Logs sometimes carry ordinary words as user names
+# ("Add", "Edit", "Test"); masking those everywhere garbles tool output (activity names, messages)
+# without protecting anyone. They are still masked in their own fields.
+_COMMON_WORDS = frozenset("""
+accept add allow approve assign block cancel change check clear close create delete deny disable download edit
+enable error export generate get idle import info log login logout mark message new notebook open post put read
+remove report request reset run save scan search send set start stop switch sync test update upload view warn
+""".split())
 _LUCENE_SPECIAL_RE = re.compile(r'([+\-=&|><!(){}\[\]^"~*?:\\/ ])')
+
+
+def _free_text_ok(norm: str) -> bool:
+    return len(norm) >= 3 and not norm.isdigit() and norm not in _COMMON_WORDS
 
 
 def _is_private_ip(value: str) -> bool:
@@ -260,7 +272,7 @@ class Pseudonymizer:
             else:  # pragma: no cover - 128-bit collision
                 raise RuntimeError("PII token collision")
             self._add_variant(tok, value.strip())
-            if category in _KNOWN_CATS and len(norm) >= 3 and not norm.isdigit():
+            if category in _KNOWN_CATS and _free_text_ok(norm):
                 self._known[norm] = tok
         return tok
 
@@ -303,7 +315,7 @@ class Pseudonymizer:
                 raise GuardError(f"unknown or expired privacy token {tok}; re-run the query that produced it")
             cat = tok.split("_", 1)[0]
             norm = self._norm(val, cat)
-            if cat in _KNOWN_CATS and len(norm) >= 3 and not norm.isdigit():
+            if cat in _KNOWN_CATS and _free_text_ok(norm):
                 self._known[norm] = tok
         if restored is not None:
             for v in self.variants(tok) or [val]:

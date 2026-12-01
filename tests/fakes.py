@@ -9,7 +9,7 @@ from stellar_hunt.capability import Cap
 from stellar_hunt.client import StellarError
 from stellar_hunt.server import MODULES
 
-ALL_CAPS = ("cases", "data", "tenants", "connectors", "sensors", "queries")
+ALL_CAPS = ("cases", "data", "tenants", "connectors", "sensors", "queries", "users", "user_activities")
 
 
 class FakeTokens:
