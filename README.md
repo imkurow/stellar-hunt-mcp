@@ -57,7 +57,7 @@ claude mcp add -s user stellar_acme -- uv run --directory ~/mcp/stellar-hunt-mcp
 ```
 Untuk pelanggan lain, ulangi langkah 2 dan 4 dengan nama profil berbeda (`stellar_custB`, dan seterusnya). Setiap pelanggan berjalan di proses dan kredensial terpisah, jadi datanya tidak bisa tercampur.
 
-## Tool (52, read-only)
+## Tool (58, read-only)
 
 | Toolset | Tool |
 |---|---|
@@ -66,14 +66,14 @@ Untuk pelanggan lain, ulangi langkah 2 dan 4 dengan nama profil berbeda (`stella
 | alerts | `list_alerts`, `get_alert`, `get_alert_raw_log`, `alert_context`, `alert_stats`, `noisy_rules` |
 | entity | `investigate_ip`, `investigate_host`, `investigate_user`, `investigate_domain`, `investigate_hash`, `entity_timeline`, `first_last_seen` |
 | logs | `search_logs`, `search_traffic`, `search_dns`, `search_http`, `search_auth`, `search_process`, `search_file`, `search_email`, `search_cloud_audit` |
-| hunt | `lucene_query`, `raw_query`, `aggregate`, `stack_count`, `rare_values`, `ioc_sweep`, `list_saved_queries` |
+| hunt | `lucene_query`, `raw_query`, `aggregate`, `stack_count`, `rare_values`, `ioc_sweep`, `list_saved_queries`, `ransomware_sweep`, `hunt_behavior`, `process_tree`, `lateral_fanout`, `mass_file_activity`, `brute_force` |
 | ops | `list_sensors`, `sensor_status`, `list_connectors`, `connector_health`, `silent_sources`, `ingestion_volume` |
 | report | `shift_handover` |
 | team | `list_users`, `analyst_activity` |
 
 Saat startup, server mengetes endpoint Stellar dengan key-mu. Toolset yang kena 401/403/404 tidak didaftarkan, dan `health_check` menjelaskan alasannya. Kalau Stellar sedang timeout atau error 5xx saat startup, tool tetap didaftarkan dengan status `unverified`, jadi gangguan sesaat tidak menyembunyikan tool. Untuk membatasi toolset, isi `STELLAR_TOOLSETS=meta,triage,alerts` di profil.
 
-Batas per tool call: maksimal 30 request API (termasuk retry; `analyst_activity` 160 karena harus paging log), search yang timeout tidak diulang (supaya tidak menumpuk beban di cluster), `ioc_sweep` maksimal 1000 IOC. Agregasi di `raw_query` dibatasi: tipe dan parameter dari allowlist, maksimal 3 level, maksimal 10.000 bucket per cabang.
+Batas per tool call: maksimal 30 request API (termasuk retry; `analyst_activity` 160 karena harus paging log, `process_tree` 40), search yang timeout tidak diulang (supaya tidak menumpuk beban di cluster), `ioc_sweep` maksimal 1000 IOC. Agregasi di `raw_query` dibatasi: tipe dan parameter dari allowlist, maksimal 3 level, maksimal 10.000 bucket per cabang.
 
 Contoh prompt:
 - "Tampilkan case critical/high yang masih open dan belum di-assign"
@@ -84,6 +84,8 @@ Contoh prompt:
 - "Buat laporan shift handover 12 jam terakhir"
 - "Siapa saja yang mengubah status alert/case 30 hari terakhir, berapa banyak per orang?"
 - "Review akses: admin tanpa MFA dan akun yang tidak login 30 hari"
+- "Hunting ransomware 7 hari terakhir: host mana yang menunjukkan lebih dari satu tahap serangan?"
+- "Rekonstruksi serangan di HOST_3f2a9c1d0e8b7a65: urutan perilaku, process tree dari proses yang menghapus shadow copy, dan host lain yang disentuh"
 
 ### Aktivitas analis (`analyst_activity`)
 
@@ -102,6 +104,48 @@ Batasan:
 
 Toolset `team` membaca daftar user platform. Kalau tidak dibutuhkan, keluarkan `team` dari `STELLAR_TOOLSETS`.
 
+### Hunting ransomware
+
+Operator ransomware hampir selalu melewati jalur yang sama sebelum enkripsi: masuk (phishing, brute force RDP/VPN), discovery, curi kredensial, lateral movement dengan remote execution, matikan AV/backup, staging dan exfiltrasi data, lalu hapus shadow copy dan enkripsi. Tool di toolset `hunt` mencari jejak jalur itu:
+
+| Tool | Fungsi |
+|---|---|
+| `ransomware_sweep` | Satu agregasi untuk 19 perilaku pra-ransomware (`src/stellar_hunt/behaviors.yaml`): Office memunculkan shell, PowerShell encoded, download via LOLBin, service/scheduled task baru, akun baru/masuk grup admin, Defender/firewall dimatikan, log dihapus, service backup/SQL/AV dihentikan, dump LSASS, copy SAM/NTDS, AdFind/BloodHound, PsExec/WMI/WinRM, RDP diaktifkan, tool RMM, rclone/MEGA, arsip berpassword, hapus shadow copy, ransom note. Hasil per perilaku: hit, jumlah host, first/last seen, top host, ATT&CK ID, tahap kill chain. `priority_hosts` = host yang muncul di 2 tahap atau lebih. Dengan `host=...` hasil diurutkan menurut waktu (timeline serangan di host itu). |
+| `hunt_behavior` | Event di balik satu perilaku (command line, parent, image, user, ProcessGuid). `behavior="list"` menampilkan katalog dan query Lucene-nya. |
+| `process_tree` | Rekonstruksi pohon proses dari Sysmon event 1 lewat `ProcessGuid`: leluhur (misalnya outlook → winword → powershell), turunan, dan aktivitas tiap proses (network, file, registry, DNS, akses proses/LSASS). |
+| `lateral_fanout` | Sumber yang terhubung ke banyak host lewat SMB 445, RPC 135, RDP 3389, WinRM 5985/5986, SSH 22. |
+| `mass_file_activity` | Host dengan lonjakan create/rename/delete file (Sysmon 11/23/26/2, 4660/4663), puncak per menit, proses pelaku, dan nama file mirip ransom note. |
+| `brute_force` | Gagal login Windows (4625/4771/4776) per IP sumber, per workstation (NTLM tidak membawa IP), dan per akun, dengan arti status code (user tidak ada, password salah, terkunci). Sumber di atas ambang dicek apakah kemudian berhasil login (4624) dan logon type-nya. |
+
+Alur yang disarankan:
+1. `ransomware_sweep` 7–14 hari, lalu fokus ke `priority_hosts` dan perilaku tahap akhir (`inhibit_recovery`, `impact`, `exfiltration`).
+2. `ransomware_sweep(host=...)` untuk timeline satu host, lalu `hunt_behavior` untuk event-nya.
+3. Ambil `event_data.ProcessGuid` dari event mencurigakan, lalu `process_tree` untuk melihat asal dan kelanjutannya.
+4. Cari pintu masuk dengan `brute_force` dan `investigate_ip`, dan penyebaran dengan `lateral_fanout`. Ukur dampak dengan `mass_file_activity`.
+5. Sweep IOC (hash, IP, domain) yang ditemukan dengan `ioc_sweep` ke seluruh data lake.
+
+Katalog bisa diubah per pelanggan di `<profil>.fields.yaml` tanpa ubah kode:
+
+```yaml
+hunt:
+  host_field: computer_name          # field host untuk agregasi
+  process_index: "aella-wineventlog-*,aella-syslog-*"
+  cmd_fields: [event_data.CommandLine, process_cmdline]
+  behaviors:
+    rmm_tools: {enabled: false}      # matikan kalau pelanggan memakai AnyDesk secara resmi
+    tool_internal:
+      stage: exfiltration
+      attack: T1567
+      title: Upload tool internal yang tidak diizinkan
+      image: ["*fileuploader*"]
+```
+
+Batasan:
+- Pencocokan command line berbasis kata (field teks Stellar memecah di spasi, `\`, `/`, `-`, `:`), jadi obfuscation seperti `v^s^s^a^d^m^i^n` atau `-e^nc` lolos. Ini sweep cepat untuk mencari jejak, bukan pengganti EDR.
+- Kualitas hasil bergantung pada log yang dikumpulkan: Sysmon (event 1, 3, 10, 11, 13, 23) dan audit 4688 dengan command line sangat membantu. Tanpa Sysmon, `process_tree` dan `mass_file_activity` tidak punya data.
+- `priority_hosts` dihitung dari 10 host teratas per perilaku. Verifikasi dengan `ransomware_sweep(host=...)`.
+- `lateral_fanout` hanya melihat traffic yang melewati sensor jaringan.
+
 ## Killswitch (mode readonly / update)
 
 Mode efektif ditentukan dari tiga sumber. **Sumber yang paling ketat yang berlaku**:
@@ -119,7 +163,7 @@ Di mode `readonly`, tool write tidak didaftarkan sama sekali. Tool `get_mode` me
 
 | `STELLAR_PII` | Perilaku |
 |---|---|
-| `strict` (default, wajib untuk production) | Field identitas (user, host, IP privat, email, MAC) dimasking, ditambah pemindaian teks bebas: email, IP privat, MAC, NIK, nomor kartu (Luhn), nomor HP, `DOMAIN\user`, `user=...` |
+| `strict` (default, wajib untuk production) | Field identitas (user, host, IP privat, email, MAC) dimasking, ditambah pemindaian teks bebas: email, IP privat, MAC, NIK, nomor kartu (Luhn), nomor HP, `DOMAIN\user`, `user=...`, nama user di path profil (`C:\Users\<nama>`, `/home/<nama>`) |
 | `standard` | Sama, tanpa nomor HP dan pola user/host di teks bebas (`DOMAIN\user`, `user=...`, `Account Name:`, **`Workstation Name:`** di raw log Windows). Nilai yang sudah pernah terlihat di field terstruktur tetap dimasking di teks bebas. |
 | `off` | Tanpa masking. Hanya untuk lab. |
 

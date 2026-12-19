@@ -1,6 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 — 2026-12-19
+### New: ransomware hunting (toolset `hunt`)
+- `ransomware_sweep`: one aggregation over 19 ransomware precursor behaviours (catalogue in `behaviors.yaml`, mapped to ATT&CK and kill-chain stage) with hits, hosts, first/last seen and top hosts; `priority_hosts` lists hosts seen in two or more stages; `host=` gives one host's behaviour in time order.
+- `hunt_behavior`: events behind one behaviour; `behavior="list"` shows the catalogue and its Lucene.
+- `process_tree`: ancestors, descendants and per-process activity from Sysmon ProcessGuid.
+- `lateral_fanout`: sources reaching many hosts over SMB/RPC/RDP/WinRM/SSH.
+- `mass_file_activity`: file create/rename/delete bursts per host with peak rate, responsible processes and ransom-note names.
+- `brute_force`: Windows logon failures by source IP, workstation and account with NTSTATUS meanings, plus successful logons from the same sources.
+- Catalogue and field names can be tuned per profile under `hunt:` in `<profile>.fields.yaml`.
+
+### Privacy
+- `DOMAIN\user` detection no longer fires inside paths with spaces (`C:\Program Files\Microsoft Office\...` masked "Microsoft" as a user, and then everywhere in free text) or on GUID folder names.
+- User names in profile paths (`C:\Users\<name>`, `/home/<name>`) are masked in strict mode; `Public` and `Default` stay readable.
+
 ### Maintenance
 - Dependencies refreshed (`uv lock --upgrade`): fastmcp 4.2.10, mcp 2.4.0, cryptography 51.0.1, starlette 1.11.1, uvicorn 0.58.0, sse-starlette 4.0.1, ruff 0.17.8 and other transitive updates. No code changes; tests and a stdio handshake pass.
 - CI: `astral-sh/setup-uv` 10.4.2.

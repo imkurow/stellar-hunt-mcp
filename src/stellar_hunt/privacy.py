@@ -88,7 +88,7 @@ _MAC_RE = re.compile(rf"(?<![{_HEX}:-])(?:[{_HEX}]{{2}}[:-]){{5}}[{_HEX}]{{2}}(?
 _CARD_RE = re.compile(rf"(?<![{_HEX}_-])(?:\d[ -]?){{12,18}}\d(?![{_HEX}_-])")
 _NIK_RE = re.compile(rf"(?<![{_HEX}_])\d{{16}}(?![{_HEX}_])")
 _PHONE_RE = re.compile(rf"(?<![{_HEX}+_])(?:\+62|62|0)8\d{{7,11}}(?![{_HEX}_])")
-_DOMAIN_USER_RE = re.compile(r"(?<![\w\\/])([A-Za-z][A-Za-z0-9-]{1,14})\\([A-Za-z0-9._$-]{2,64})(?![\w\\/$])")
+_DOMAIN_USER_RE = re.compile(r"(?<![\w\\/{-])([A-Za-z][A-Za-z0-9-]{1,14})\\([A-Za-z0-9._$-]{2,64})(?![\w\\/$])")
 _USER_KV_RE = re.compile(r"\b((?:user(?:name)?|account|login)\s*[=:]\s*\"?)([A-Za-z0-9._@$-]{2,64})", re.I)
 _WIN_KV_RE = re.compile(
     r"\b((Account Name|Workstation Name|Source Workstation|Computer Name|Client Name|TargetUserName|"
@@ -124,6 +124,28 @@ enable error export generate get idle import info log login logout mark message 
 remove report request reset run save scan search send set start stop switch sync test update upload view warn
 """.split())
 _LUCENE_SPECIAL_RE = re.compile(r'([+\-=&|><!(){}\[\]^"~*?:\\/ ])')
+
+
+# User profile folders: C:\\Users\\<name>\\, /home/<name>/, /Users/<name>/.
+_PROFILE_PATH_RE = re.compile(r"(?i)((?:\b[A-Za-z]:)?\\(?:Users|Documents and Settings)\\|/(?:home|Users)/)"
+                              r"([^\\/\s\"':*?<>|]{2,64})(?=[\\/\s\"']|$)")
+_PROFILE_NOT_USER = {"public", "default", "default user", "all users", "defaultapppool", "desktop", "shared"}
+_PATH_ROOT_RE = re.compile(r"(?:\b[A-Za-z]:|%\w+%|\\\\[\w.$-]+)\\")
+_SPACED_SEGMENT_RE = re.compile(r"[\w.()&+,'-]+(?: [\w.()&+,'-]+){0,3} ")
+_FILE_EXT_RE = re.compile(r"\.[A-Za-z]{2,4}\b")
+
+
+def _inside_spaced_path(text: str, pos: int) -> bool:
+    """True when a DOMAIN\\user candidate at ``pos`` is the second word of a path segment with spaces,
+    e.g. "Files\\Microsoft" in C:\\Program Files\\Microsoft Office\\winword.exe. The segment must
+    follow a drive, %VAR% or UNC root and hold no file name ("a.exe run by CORP\\alice" is still masked)."""
+    before = text[max(0, pos - 260):pos]
+    cut = before.rfind("\\")
+    if cut < 0:
+        return False
+    segment = before[cut + 1:]
+    return (bool(_SPACED_SEGMENT_RE.fullmatch(segment)) and not _FILE_EXT_RE.search(segment)
+            and bool(_PATH_ROOT_RE.search(before[:cut + 1])))
 
 
 def _free_text_ok(norm: str) -> bool:
@@ -515,6 +537,7 @@ class Pseudonymizer:
         if self.mode == "strict":
             s = _PHONE_RE.sub(lambda m: self.token(m.group(0), "PHONE"), s)
             s = _DOMAIN_USER_RE.sub(self._domain_user, s)
+            s = _PROFILE_PATH_RE.sub(self._profile_user, s)
             s = _WIN_KV_RE.sub(lambda m: m.group(1) + self._mask_field(
                 m.group(3), "HOST" if re.search(r"workstation|computer|client", m.group(2), re.I) else "USER"), s)
             s = _SSH_USER_RE.sub(lambda m: m.group(1) + self._mask_field(m.group(2), "USER"), s)
@@ -524,6 +547,14 @@ class Pseudonymizer:
             s = known.sub(lambda m: self._known.get(m.group(0).lower(), m.group(0)), s)
         return s
 
+    def _profile_user(self, m: re.Match) -> str:
+        name = m.group(2)
+        if name.lower() in _PROFILE_NOT_USER or name.lower() in _NOT_PII or TOKEN_RE.fullmatch(name):
+            return m.group(0)
+        return m.group(1) + self._mask_field(name, "USER")
+
     def _domain_user(self, m: re.Match) -> str:
         # Lookarounds already exclude path segments such as C:\Windows\System32\svchost.exe.
+        if _inside_spaced_path(m.string, m.start()):
+            return m.group(0)
         return f"{m.group(1)}\\{self._mask_field(m.group(2), 'USER')}"

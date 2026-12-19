@@ -142,3 +142,31 @@ def test_standard_mode_skips_phone_and_domain_user(tmp_path):
 def test_tokens_not_double_masked(pz):
     tok = pz.token("a@b.com", "EMAIL")
     assert pz.mask({"email": tok, "msg": f"see {tok}"}) == {"email": tok, "msg": f"see {tok}"}
+
+
+@pytest.mark.parametrize("text", [
+    r"C:\Program Files\Microsoft Office\winword.exe",
+    r"C:\Program Files (x86)\Trend Micro\Apex One\x.exe",
+    r"%ProgramFiles%\Some Vendor\agent.exe",
+    r"\\fs01\Shared Data\Finance Team\q4.xlsx",
+    r"C:\Windows\Temp\0B1B2C3D-1A2B-4C5D-A3E7-E75CAC981B6B\DismHost.exe",
+])
+def test_spaced_path_segments_are_not_domain_users(pz, text):
+    assert pz.mask_text(text) == text
+
+
+@pytest.mark.parametrize("text, secret", [
+    (r"User CORP\alice logged on", "alice"),
+    (r"C:\x\a.exe run by CORP\alice", "alice"),
+    (r"C:\Windows\System32\svchost.exe -k netsvcs CORP\bob", "bob"),
+    (r"C:\Users\carol\Desktop\HOW_TO_DECRYPT.txt", "carol"),
+    (r'"C:\Users\frank\AppData\x.exe"', "frank"),
+    (r"/home/eve/.ssh/id_rsa", "eve"),
+])
+def test_domain_users_and_profile_paths_are_masked(pz, text, secret):
+    assert secret not in pz.mask_text(text)
+
+
+def test_shared_profile_folders_stay_readable(pz):
+    assert pz.mask_text(r"C:\Users\Public\rclone.exe") == r"C:\Users\Public\rclone.exe"
+    assert pz.mask_text(r"C:\Users\Default\NTUSER.DAT") == r"C:\Users\Default\NTUSER.DAT"
