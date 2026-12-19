@@ -1,0 +1,237 @@
+# Ransomware precursor behaviours used by ransomware_sweep and hunt_behavior.
+#
+# Each behaviour matches when ANY of these hold:
+#   cmd:   list of alternatives; an alternative matches when ALL its terms appear in one of
+#          hunt.cmd_fields (command line). Terms are Lucene term patterns on analysed text:
+#          words are lower-cased and split on spaces, '\', '/', '-' and ':', so use single
+#          words or *wildcards* ("Set-MpPreference" -> "mppreference", "/add" -> "add").
+#   image: process name patterns, matched against hunt.image_fields.
+#   query: raw Lucene for anything else (event ids, registry keys, file names).
+#   index: optional index override (default hunt.process_index).
+#
+# Override or extend per profile in <profile>.fields.yaml:
+#   hunt:
+#     behaviors:
+#       rmm_tools: {enabled: false}
+#       my_rule: {stage: execution, attack: T1059, title: "...", cmd: [["*foo*"]]}
+#
+# Stages, in kill-chain order: initial_access, execution, persistence, defense_evasion,
+# credential_access, discovery, lateral_movement, command_and_control, exfiltration,
+# inhibit_recovery, impact.
+
+office_spawns_shell:
+  stage: initial_access
+  attack: T1566.001
+  title: Office application started a shell or script host
+  query: >-
+    event_data.ParentImage:(*winword* OR *excel* OR *powerpnt* OR *outlook* OR *onenote* OR *msaccess*)
+    AND event_data.Image:(*powershell* OR *pwsh* OR *cmd.exe* OR *wscript* OR *cscript* OR *mshta*
+    OR *rundll32* OR *regsvr32* OR *certutil* OR *bitsadmin*)
+
+encoded_powershell:
+  stage: execution
+  attack: T1059.001
+  title: PowerShell with encoded or obfuscated command
+  cmd:
+    - ["*powershell*", "enc"]
+    - ["*powershell*", "ec"]
+    - ["*powershell*", "encodedcommand"]
+    - ["*pwsh*", "enc"]
+    - ["*frombase64string*"]
+
+lolbin_download:
+  stage: execution
+  attack: T1105
+  title: Built-in tool used to download a payload
+  cmd:
+    - ["*certutil*", "urlcache"]
+    - ["*certutil*", "verifyctl"]
+    - ["*bitsadmin*", "transfer"]
+    - ["*downloadstring*"]
+    - ["*downloadfile*"]
+    - ["invoke", "webrequest", "http*"]
+    - ["iwr", "http*"]
+    - ["*mshta*", "http*"]
+    - ["*regsvr32*", "scrobj.dll"]
+
+new_service:
+  stage: persistence
+  attack: T1543.003
+  title: New Windows service installed (PsExec, Cobalt Strike and RMM tools install services)
+  query: "event_id:(7045 OR 4697)"
+
+scheduled_task:
+  stage: persistence
+  attack: T1053.005
+  title: Scheduled task created from the command line or remotely
+  query: "event_id:4698"
+  cmd:
+    - ["*schtasks*", "create"]
+
+account_manipulation:
+  stage: persistence
+  attack: T1136.001
+  title: Account created or added to a privileged group
+  query: "event_id:(4720 OR 4728 OR 4732 OR 4756)"
+  cmd:
+    - ["net", "user", "add"]
+    - ["net1", "user", "add"]
+    - ["net", "localgroup", "*admin*", "add"]
+    - ["net", "group", "*admin*", "add"]
+
+defender_tamper:
+  stage: defense_evasion
+  attack: T1562.001
+  title: Microsoft Defender or firewall disabled, or exclusions added
+  query: >-
+    event_id:(5001 OR 5010 OR 5012) OR event_data.TargetObject:(*disableantispyware* OR
+    *disablerealtimemonitoring* OR *disablebehaviormonitoring* OR *tamperprotection*)
+  cmd:
+    - ["mppreference", "*disable*"]
+    - ["mppreference", "*exclusion*"]
+    - ["windefend", "stop"]
+    - ["windefend", "delete"]
+    - ["windefend", "disabled"]
+    - ["*netsh*", "advfirewall", "off"]
+    - ["*netsh*", "firewall", "disable"]
+
+log_cleared:
+  stage: defense_evasion
+  attack: T1070.001
+  title: Windows event log cleared
+  query: "event_id:(1102 OR 104)"
+  cmd:
+    - ["*wevtutil*", "cl"]
+    - ["*wevtutil*", "clear"]
+    - ["clear", "eventlog"]
+
+security_service_stop:
+  stage: defense_evasion
+  attack: T1489
+  title: Backup, database or security services stopped or killed
+  cmd:
+    - ["stop", "*vss*"]
+    - ["stop", "*veeam*"]
+    - ["stop", "*backup*"]
+    - ["stop", "*sql*"]
+    - ["stop", "*sophos*"]
+    - ["stop", "*msexchange*"]
+    - ["*taskkill*", "*sql*"]
+    - ["*taskkill*", "*veeam*"]
+    - ["config", "*vss*", "disabled"]
+
+lsass_dump:
+  stage: credential_access
+  attack: T1003.001
+  title: LSASS memory dump or credential tool
+  cmd:
+    - ["*procdump*", "*lsass*"]
+    - ["*comsvcs*", "minidump"]
+    - ["*sekurlsa*"]
+    - ["*mimikatz*"]
+    - ["*nanodump*"]
+    - ["*lazagne*"]
+  image: ["*mimikatz*", "*procdump*", "*nanodump*", "*lazagne*"]
+
+credential_hive_dump:
+  stage: credential_access
+  attack: T1003.002
+  title: SAM, SECURITY or NTDS.dit copied
+  cmd:
+    - ["save", "*hklm*", "sam"]
+    - ["save", "*hklm*", "security"]
+    - ["save", "*hklm*", "system"]
+    - ["*ntdsutil*", "ifm"]
+    - ["*ntds.dit*"]
+    - ["*vssadmin*", "create", "shadow"]
+
+ad_discovery:
+  stage: discovery
+  attack: T1087.002
+  title: Active Directory or network discovery tooling
+  cmd:
+    - ["*adfind*"]
+    - ["*nltest*", "*trusts*"]
+    - ["*nltest*", "dclist"]
+    - ["net", "group", "domain", "admins"]
+    - ["net", "group", "enterprise", "admins"]
+    - ["*sharphound*"]
+    - ["*bloodhound*"]
+    - ["*rubeus*"]
+    - ["*kerberoast*"]
+  image: ["*adfind*", "*sharphound*", "*advanced_ip_scanner*", "*netscan*", "*angryip*", "*lansweeper*"]
+
+remote_execution:
+  stage: lateral_movement
+  attack: T1569.002
+  title: Remote execution tooling (PsExec, WMI, WinRM, Impacket)
+  query: "event_data.ServiceName:(*psexesvc* OR *paexec*)"
+  cmd:
+    - ["*psexec*"]
+    - ["*paexec*"]
+    - ["*wmic*", "node", "process", "call", "create"]
+    - ["*winrs*"]
+    - ["invoke", "command", "computername"]
+    - ["*wmiexec*"]
+    - ["*smbexec*"]
+    - ["*atexec*"]
+    - ["*impacket*"]
+  image: ["*psexec*", "*paexec*", "*psexesvc*"]
+
+rdp_enabled:
+  stage: lateral_movement
+  attack: T1021.001
+  title: RDP enabled or opened in the firewall
+  query: "event_data.TargetObject:*fdenytsconnections*"
+  cmd:
+    - ["*fdenytsconnections*"]
+    - ["*netsh*", "*3389*"]
+
+rmm_tools:
+  stage: command_and_control
+  attack: T1219
+  title: Remote access / RMM tool running
+  image: ["*anydesk*", "*screenconnect*", "*connectwise*", "*atera*", "*splashtop*", "*teamviewer*",
+          "*rustdesk*", "*meshagent*", "*ngrok*", "*tacticalrmm*", "*simplehelp*", "*supremo*"]
+
+exfil_tools:
+  stage: exfiltration
+  attack: T1567.002
+  title: Bulk upload or file sync tool (rclone, MEGA, restic, WinSCP)
+  cmd:
+    - ["*rclone*"]
+    - ["*mega.nz*"]
+    - ["*megacmd*"]
+    - ["*transfer.sh*"]
+    - ["*temp.sh*"]
+  image: ["*rclone*", "*megasync*", "*megacmd*", "*restic*", "*winscp*", "*filezilla*"]
+
+archive_staging:
+  stage: exfiltration
+  attack: T1560.001
+  title: Password-protected archive created from the command line
+  cmd:
+    - ["*7z*", "a", "mhe"]
+    - ["*rar*", "a", "hp*"]
+
+inhibit_recovery:
+  stage: inhibit_recovery
+  attack: T1490
+  title: Shadow copies, backups or boot recovery deleted or disabled
+  cmd:
+    - ["*vssadmin*", "delete", "shadows"]
+    - ["*vssadmin*", "resize", "shadowstorage"]
+    - ["*wmic*", "shadowcopy", "delete"]
+    - ["*win32_shadowcopy*"]
+    - ["*wbadmin*", "delete"]
+    - ["*bcdedit*", "recoveryenabled"]
+    - ["*bcdedit*", "bootstatuspolicy"]
+    - ["*diskshadow*"]
+
+ransom_note:
+  stage: impact
+  attack: T1486
+  title: Ransom note style file written
+  query: >-
+    event_data.TargetFilename:(*decrypt* OR *ransom* OR *recover_files* OR *restore_files*
+    OR *how_to_back* OR *readme_to_decrypt* OR *your_files*)
