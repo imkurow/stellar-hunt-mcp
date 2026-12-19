@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+### Maintenance
+- Dependencies refreshed (`uv lock --upgrade`): fastmcp 4.2.10, mcp 2.4.0, cryptography 51.0.1, starlette 1.11.1, uvicorn 0.58.0, sse-starlette 4.0.1, ruff 0.17.8 and other transitive updates. No code changes; tests and a stdio handshake pass.
+- CI: `astral-sh/setup-uv` 10.4.2.
+
 ## 0.3.0 — 2026-12-01
 ### New: `team` toolset
 - `list_users`: platform users with role, privilege profile, MFA, last login, failed logins and lock state; flags admins without MFA, never-logged-in and inactive accounts.
